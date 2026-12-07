@@ -50,6 +50,7 @@
         "build:asset-db": "npm run build --workspace @cocos/asset-db",
         "build:platform-views": "node workflow/build-platform-views.js && node workflow/build-platform-assets.js",
         "build:simulator:native": "node workflow/build-simulator.js",
+        "build:scene-renderer:windows": "node workflow/build-scene-renderer.js",
         "build:simulator:runtime": "node workflow/build-simulator-runtime.js",
         "build:simulator": "npm run build:simulator:native && npm run build:simulator:runtime",
         "build": "npm run build:asset-db && npm run build:clear && node workflow/prepare-dts.js && tsc -b && node workflow/generate-schema.js && npm run generate:dts && npm run build:platform-views && npm run build:scene-runtime",
@@ -74,6 +75,7 @@
     "author": "COCOS",
     "files": [
         "engine-compatibility.json",
+        "native/scene-renderer",
         "bin",
         "dist",
         "docs",

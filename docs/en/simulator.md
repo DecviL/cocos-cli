@@ -1,5 +1,7 @@
 # Simulator compilation and artifacts
 
+Windows x64 native builds also produce `PinKSceneHost.exe` and `pink-scene-application.js` in the simulator Release directory. With existing simulator and runtime artifacts, use `npm run build:scene-renderer:windows` to rebuild just the editor host. PinK supplies ANGLE, and the host shares its rendered scene through DXGI NT handles.
+
 The CLI owns native simulator and engine runtime compilation, artifact discovery, and build events. Preview servers, resource preparation, simulator process sessions and the former simulator preview command belong to the private editor package. Running an ordinary built project remains supported.
 
 Run `npm run build:simulator`, or `build:simulator:native` / `build:simulator:runtime` separately. The SDK `Simulator` export retains `build`, `buildNative`, `buildRuntime`, `isBuilt`, `getManifest`, `getExecutablePath`, `onLog`, and `onDidChangeBuildState`. Builds are serialized per engine; concurrent requests for the same step share a promise. `isBuilt` checks only the native executable.

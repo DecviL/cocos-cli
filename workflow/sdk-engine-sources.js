@@ -145,8 +145,16 @@ async function prepareSources(options) {
         const cliManifest = options.preparedCache ? JSON.parse(fs.readFileSync(path.join(options.cli, 'cli-sdk.json'), 'utf8')) : null;
         const buildInputs = options.preparedCache ? require('./sdk-compiler-dependencies').compilerDependencies(options.cli, cliManifest) : null;
         const toolSources = options.preparedCache ? preparedCache.readToolSources(options.cli, cliManifest) : {};
+        const buildWindowsScene = process.platform === 'win32' && process.arch === 'x64' && process.env.SKIP_SIMULATOR_BUILD !== '1';
         const scripts = options.preparedCache ? ['sdk-source-compile.cjs', 'build-simulator-runtime.js', 'build-simulator.js', 'pack-sdk.js', 'sdk-engine-sources.js', 'sdk-prepared-cache.js', 'sdk-compiler-dependencies.js', 'engine-path.js'].map(file => [file, fs.readFileSync(path.join(__dirname, file), 'utf8')]) : [];
         if (options.preparedCache) scripts.push(['harness-lock', fs.readFileSync(path.join(__dirname, '../package-lock.json'), 'utf8')]);
+        if (options.preparedCache && buildWindowsScene) {
+            const renderer = path.join(__dirname, '../native/scene-renderer/windows');
+            scripts.push(['build-scene-renderer.js', fs.readFileSync(path.join(__dirname, 'build-scene-renderer.js'), 'utf8')]);
+            for (const file of fs.readdirSync(renderer).sort()) {
+                scripts.push(['scene-renderer/' + file, fs.readFileSync(path.join(renderer, file), 'utf8')]);
+            }
+        }
         if (options.preparedCache && (process.env.SKIP_SIMULATOR_BUILD === '1' || process.env.SKIP_SIMULATOR_RUNTIME_BUILD === '1')) throw Error('Prepared SDK caching requires complete simulator builds');
         for (let index = 0; index < report.refs.length; index++) {
             const entry = report.refs[index];
@@ -202,6 +210,9 @@ async function prepareSources(options) {
                 // Compile through the prepared CLI toolchain; never rebuild in the developer checkout.
                 await timed('compileMs', () => run(process.execPath, [path.join(__dirname, 'sdk-source-compile.cjs'), path.resolve(options.cli), source], work, log));
                 await timed('simulatorMs', () => run(process.execPath, [path.join(__dirname, 'build-simulator-runtime.js'), '--enginePath', source], work, log));
+                if (buildWindowsScene) {
+                    await timed('nativeSceneMs', () => run(process.execPath, [path.join(__dirname, 'build-scene-renderer.js'), '--enginePath', source], work, log));
+                }
                 const artifact = path.join(work, `engine-sdk-${Date.now()}`);
                 await timed('packMs', () => packSdk({ kind: 'engine', source, output: artifact }));
                 const descriptor = await describeArtifact(artifact, 'engine');

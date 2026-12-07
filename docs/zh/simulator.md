@@ -8,6 +8,8 @@ npm run build:simulator:runtime
 npm run build:simulator
 ```
 
+Windows x64 的原生构建还会在同一个 Release 目录生成 `PinKSceneHost.exe` 和 `pink-scene-application.js`，供 PinK 的场景渲染器使用。已有模拟器及运行时产物时，可用 `npm run build:scene-renderer:windows` 单独重建编辑宿主。宿主通过 PinK 随附的 ANGLE 在后台渲染，以 DXGI NT handle 共享完整的场景帧。
+
 程序化调用使用 `import { Simulator } from 'cocos-cli/host/lib/index'`：保留 `build`、`buildNative`、`buildRuntime`、`isBuilt`、`getManifest`、`getExecutablePath`、`onLog`、`onDidChangeBuildState`。构建按引擎目录排队，同一步骤的并发请求合并，失败后可重试。`isBuilt` 只检查原生可执行程序；需要完整产物时调用 `build`。
 
 原生程序位于 `<engine>/native/simulator/Release`；运行时位于 `<engine>/bin/simulator`。两者构建成功后写入 `simulator-artifact.json`，记录格式版本、类型、平台、架构、引擎版本与构建时间。查询会拒绝不匹配的元数据；旧产物没有元数据时允许读取，建议重新构建。manifest 返回上述目录和可执行入口，消费者不应写入共享编译目录。
