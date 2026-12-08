@@ -1,5 +1,19 @@
 // Install the editor environment before the first native cc class is decorated.
 window.WebEnv = JSON.parse(jsb.fileUtils.getStringFromFile('pink-native-session.json'));
+// Load the SDK's System.register modules from their stable paths, using the same
+// evaluation semantics as the SystemJS HTTP handler.
+const pinkEditorModuleRoot = window.WebEnv.enginePath.replace(/\\/g, '/') + '/bin/native-scene-editor/';
+window.__pinkSceneLoadModule = file => {
+    if (/^src\/(?:cocos-js|builtin)\/[\w-][\w.-]*\.js$/.test(file)) {
+        const sdkFile = pinkEditorModuleRoot + file;
+        const source = jsb.fileUtils.getStringFromFile(sdkFile);
+        if (source) {
+            window.eval(source + '\n//# sourceURL=' + encodeURI(sdkFile));
+            return;
+        }
+    }
+    return require(file);
+};
 // The scene gizmos use ChildNode.remove() to dismiss their snap hint on mouseup.
 const elementPrototype = Object.getPrototypeOf(document.createElement('div'));
 if (!elementPrototype.remove) {
