@@ -19,5 +19,5 @@ set(CC_USE_GLES3 ON)
 include("${COCOS_ENGINE}/native/CMakeLists.txt")
 
 add_executable(PinKSceneHost WIN32 SceneHost.cpp SharedFrame.cpp)
-target_link_libraries(PinKSceneHost PRIVATE cocos_engine d3d11 dxgi)
+target_link_libraries(PinKSceneHost PRIVATE cocos_engine d3d11 dxgi bcrypt)
 target_compile_definitions(PinKSceneHost PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)

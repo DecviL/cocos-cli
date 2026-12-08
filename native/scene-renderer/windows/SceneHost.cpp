@@ -6,18 +6,57 @@
 #include "cocos/platform/interfaces/modules/ISystemWindowManager.h"
 #include "cocos/platform/FileUtils.h"
 #include "cocos/renderer/gfx-agent/DeviceAgent.h"
+#include "cocos/renderer/gfx-gles3/GLES3Device.h"
+#include "cocos/renderer/gfx-gles3/GLES3GPUObjects.h"
 #include "cocos/renderer/pipeline/GlobalDescriptorSetManager.h"
 #include "cocos/bindings/jswrapper/SeApi.h"
 #include "cocos/engine/EngineEvents.h"
 #include "SDL2/SDL_video.h"
 #include <windows.h>
+#include <bcrypt.h>
+#include <algorithm>
 #include <charconv>
 #include <cstdio>
 #include <filesystem>
+#include <iterator>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
+void configureSceneAntialiasing() {
+    auto *device = cc::gfx::GLES3Device::getInstance();
+    if (!device) return;
+    auto *context = device->context();
+    const auto display = context->eglDisplay;
+    const auto original = context->eglConfig;
+    EGLint best{};
+    if (!eglGetConfigAttrib(display, original, EGL_SAMPLES, &best) || best >= 4) return;
+    const EGLint attributes[] = {EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
+                                 EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT_KHR,
+                                 EGL_SAMPLE_BUFFERS, 1, EGL_SAMPLES, 2, EGL_NONE};
+    EGLint count{};
+    if (!eglChooseConfig(display, attributes, nullptr, 0, &count) || count == 0) return;
+    std::vector<EGLConfig> configs(count);
+    if (!eglChooseConfig(display, attributes, configs.data(), count, &count)) return;
+    // The window and the context must agree on their color and depth/stencil formats.
+    const EGLint format[] = {EGL_COLOR_BUFFER_TYPE, EGL_RED_SIZE, EGL_GREEN_SIZE, EGL_BLUE_SIZE,
+                             EGL_ALPHA_SIZE, EGL_LUMINANCE_SIZE, EGL_DEPTH_SIZE, EGL_STENCIL_SIZE};
+    for (EGLConfig config : configs) {
+        EGLint samples{};
+        if (!eglGetConfigAttrib(display, config, EGL_SAMPLES, &samples) || samples <= best || samples > 4) continue;
+        if (std::all_of(std::begin(format), std::end(format), [&](EGLint key) {
+                EGLint existing{}, candidate{};
+                return eglGetConfigAttrib(display, original, key, &existing) &&
+                       eglGetConfigAttrib(display, config, key, &candidate) && existing == candidate;
+            })) {
+            context->eglConfig = config;
+            best = samples;
+            if (samples == 4) break;
+        }
+    }
+}
+
 bool editorMessage(se::State &state) {
     const auto &args = state.args();
     if (args.size() != 1 || !args[0].isString()) return false;
@@ -28,6 +67,16 @@ bool editorMessage(se::State &state) {
     return true;
 }
 SE_BIND_FUNC(editorMessage)
+
+bool fillRandom(se::State &state) {
+    const auto &args = state.args();
+    if (args.size() != 1 || !args[0].isObject() || !args[0].toObject()->isTypedArray()) return false;
+    uint8_t *bytes{};
+    size_t length{};
+    if (!args[0].toObject()->getTypedArrayData(&bytes, &length) || length > 65536) return false;
+    return length == 0 || BCryptGenRandom(nullptr, bytes, static_cast<ULONG>(length), BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+}
+SE_BIND_FUNC(fillRandom)
 
 class SceneHost final : public cc::CocosApplication {
 public:
@@ -40,6 +89,8 @@ public:
         window.flags = cc::ISystemWindow::CC_WINDOW_HIDDEN | cc::ISystemWindow::CC_WINDOW_RESIZABLE;
         CC_GET_PLATFORM_INTERFACE(cc::ISystemWindowManager)->createWindow(window);
         if (cc::CocosApplication::init() != 0) return 1;
+        // Root creates the editor swapchain when main.js starts.
+        configureSceneAntialiasing();
         const auto resources = std::filesystem::current_path().generic_u8string() + "/";
         cc::FileUtils::getInstance()->setDefaultResourceRootPath(resources);
         cc::FileUtils::getInstance()->setWritablePath(resources);
@@ -47,9 +98,11 @@ public:
             se::AutoHandleScope scope;
             auto *global = se::ScriptEngine::getInstance()->getGlobalObject();
             global->defineFunction("__pinkSceneSend", _SE(editorMessage));
+            global->defineFunction("__pinkSceneFillRandom", _SE(fillRandom));
         }
         beforeTick.bind([this]() { tick(); });
         runScript("jsb-adapter/web-adapter.js");
+        runScript("pink-editor-preload.js");
         runScript("main.js");
         return 0;
     }

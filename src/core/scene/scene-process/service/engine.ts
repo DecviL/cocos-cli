@@ -64,9 +64,8 @@ export class EngineService extends BaseService<IEngineEvents> implements IEngine
         console.log('sceneTick: ' + this._sceneTick);
     }
 
-    public setTimeout(callback: any, time: number) {
-        if (this._capture) {
-             
+    public setTimeout(callback: any, time: number, useAnimationFrame = this._capture) {
+        if (useAnimationFrame) {
             this._rafId = requestAnimationFrame(callback);
         } else {
             this._setTimeoutId = setTimeout(callback, time);
@@ -74,12 +73,11 @@ export class EngineService extends BaseService<IEngineEvents> implements IEngine
     }
 
     public clearTimeout() {
-        if (this._setTimeoutId) {
+        if (this._setTimeoutId !== null) {
             clearTimeout(this._setTimeoutId);
             this._setTimeoutId = null;
         }
-        if (this._rafId) {
-             
+        if (this._rafId !== null) {
             cancelAnimationFrame(this._rafId);
             this._rafId = null;
         }
@@ -299,7 +297,7 @@ export class EngineService extends BaseService<IEngineEvents> implements IEngine
     }
 
     public startTick() {
-        if (this._setTimeoutId === null) {
+        if (this._setTimeoutId === null && this._rafId === null) {
             this._tick();
         }
     }
@@ -384,7 +382,9 @@ export class EngineService extends BaseService<IEngineEvents> implements IEngine
     private _tick() {
         try {
             if (this._paused) return;
-            this.setTimeout(this._bindTick, tickTime);
+            // JSB services timers at frame boundaries. A 16.7 ms timeout can miss
+            // the next engine frame when it is scheduled partway through this one.
+            this.setTimeout(this._bindTick, tickTime, this._capture || cc.sys.isNative);
             const now = performance.now() / 1000;
             Time.update(now, false, this._maxDeltaTimeInEM);
 

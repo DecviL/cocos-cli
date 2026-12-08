@@ -6,6 +6,54 @@ const { parseCliEnginePath, resolveEngineDir } = require('./build-simulator');
 const rootDir = path.resolve(__dirname, '..');
 const defaultSpineFeature = 'spine-3.8';
 
+// ccbuild accepts feature units as independent entry points. Add the engine's own
+// editor exports to the same Rollup graph so all editor modules share the native
+// cc constructors. The selected engine checkout and its normal player build stay intact.
+async function withEditorExports(engineDir, query, build) {
+    const cache = path.join(engineDir, 'bin', '.cache');
+    await fs.ensureDir(cache);
+    const stage = await fs.mkdtemp(path.join(cache, 'scene-editor-sources-'));
+    const linked = [];
+    try {
+        for (const name of ['@types', 'external', 'native', 'vendor']) {
+            if (await fs.pathExists(path.join(engineDir, name))) {
+                await fs.symlink(path.join(engineDir, name), path.join(stage, name), 'junction');
+                linked.push(path.join(stage, name));
+            }
+        }
+        for (const name of ['cocos', 'pal', 'exports', 'extensions', 'editor/exports', 'editor/src', 'package.json', 'tsconfig.json', 'babel.config.js', 'predefine.ts', 'DebugInfos.json', 'DebugInfos.d.ts']) {
+            const original = path.join(engineDir, name);
+            if (await fs.pathExists(original)) await fs.copy(original, path.join(stage, name));
+        }
+        // ccbuild's node resolver is jailed to its engine root. Real copies of
+        // the engine's runtime npm modules are required inside that root.
+        const { dependencies } = await fs.readJson(path.join(engineDir, 'package.json'));
+        for (const name of Object.keys(dependencies || {})) {
+            const installed = path.join(engineDir, 'node_modules', name);
+            if (name.startsWith('@cocos/') && name !== '@cocos/ccbuild' && await fs.pathExists(path.join(installed, 'package.json'))) {
+                await fs.copy(installed, path.join(stage, 'node_modules', name), { filter: source => !source.includes(path.sep + '.git' + path.sep) });
+            }
+        }
+        const config = require('json5').parse(await fs.readFile(path.join(engineDir, 'cc.config.json'), 'utf8'));
+        // The native player preset erases these decorators even in EDITOR mode.
+        // Camera/renderer edit-mode execution and Inspector metadata depend on them.
+        config.optimizeDecorators.editorDecorators = [];
+        const entries = {};
+        for (const id of query.getEditorPublicModules()) {
+            const name = id.slice('cc/editor/'.length);
+            const unit = 'pink-editor-' + name;
+            await fs.outputFile(path.join(stage, 'exports', unit + '.ts'), `export * from '../editor/exports/${name}';\n`);
+            entries[id] = unit;
+        }
+        config.features['pink-editor-exports'] = { modules: Object.values(entries) };
+        await fs.outputJson(path.join(stage, 'cc.config.json'), config);
+        await build(stage, entries);
+    } finally {
+        for (const link of linked) await fs.unlink(link);
+        await fs.remove(stage);
+    }
+}
+
 function resolveModule(request, engineDir) {
     const resolved = require.resolve(request, {
         paths: [engineDir, rootDir],
@@ -99,8 +147,9 @@ async function buildSimulatorRuntime(enginePath, options = {}) {
     }
 
     const engineDir = normalizeEngineDir(resolveEngineDir(enginePath));
-    const staticDir = getSimulatorStaticDir(engineDir);
-    const engineOutput = path.join(engineDir, 'bin', 'native-preview');
+    const editor = options.editor === true;
+    const staticDir = editor ? path.join(engineDir, 'bin', 'native-scene-editor', 'src') : getSimulatorStaticDir(engineDir);
+    const engineOutput = editor ? path.join(staticDir, 'cocos-js') : path.join(engineDir, 'bin', 'native-preview');
 
     const ccbuildModule = resolveModule('@cocos/ccbuild', engineDir);
     const moduleSystemModule = resolveModule('@cocos/module-system', engineDir);
@@ -143,24 +192,40 @@ async function buildSimulatorRuntime(enginePath, options = {}) {
     console.log(` features: ${features.join(',\n')}`);
     console.log('-----------------------------------------------');
 
-    await buildEngine({
-        engine: engineDir,
+    const build = (engine, units) => buildEngine({
+        engine,
         out: engineOutput,
         moduleFormat: 'system',
         compress: false,
         targets: 'chrome 80',
         split: true,
-        features,
+        features: units,
         nativeCodeBundleMode: 'wasm',
         platform: getSimulatorRuntimeBuildPlatform(),
-        mode: 'PREVIEW',
+        mode: editor ? 'EDITOR' : 'PREVIEW',
         flags: {
             DEBUG: true,
             SERVER_MODE: false,
         },
     });
 
-    const importMap = buildImportMap(statsQuery.getUnitsOfFeatures(features));
+    const featureUnits = statsQuery.getUnitsOfFeatures(features);
+    const importMap = buildImportMap(featureUnits);
+    if (editor) {
+        await withEditorExports(engineDir, statsQuery, async (staged, entries) => {
+            await build(staged, [...features, 'pink-editor-exports']);
+            for (const [id, unit] of Object.entries(entries)) importMap.imports[id] = './cocos-js/' + unit + '.js';
+        });
+        // The editor and project scripts must share the same JSB classes, including
+        // features omitted from game previews (e.g. physics and primitive meshes).
+        const source = statsQuery.evaluateIndexModuleSource(featureUnits, unit => 'cce:/internal/x/cc-fu/' + unit);
+        const { code } = await buildEngine.transform(source, 'system');
+        await fs.outputFile(path.join(engineOutput, 'scene-editor-cc.js'), code);
+        const { BuiltinModuleProvider } = resolveModule('@cocos/lib-programming/dist/builtin-module-provider', engineDir).exports;
+        const provider = await BuiltinModuleProvider.create({ format: 'systemjs' });
+        await provider.addBuildTimeConstantsMod(statsQuery.constantManager.genCCEnvConstants({ mode: 'EDITOR', platform: getSimulatorRuntimeBuildPlatform(), flags: { DEBUG: true } }));
+        await fs.outputFile(path.join(staticDir, 'builtin', 'cce.env.js'), provider.modules['cc/env']);
+    } else await build(engineDir, features);
     await fs.writeFile(
         path.join(staticDir, 'import-map.json'),
         `${JSON.stringify(importMap, null, 2)}\n`,
@@ -195,6 +260,7 @@ async function buildSimulatorRuntime(enginePath, options = {}) {
 if (require.main === module) {
     buildSimulatorRuntime(parseCliEnginePath(), {
         spineFeature: parseSimulatorSpineFeature(),
+        editor: process.argv.includes('--scene-editor'),
     }).then(() => {
         // Build dependencies can leave handles active after all artifacts are written.
         process.stdout.write('', () => {

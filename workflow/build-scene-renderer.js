@@ -5,7 +5,7 @@ const path = require('node:path');
 const { parseCliEnginePath, resolveEngineDir, getSimulatorReleaseDir } = require('./build-simulator');
 
 /** Builds the Windows editor host against the selected Cocos engine. */
-function buildSceneRenderer(enginePath) {
+async function buildSceneRenderer(enginePath) {
     if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('The native scene renderer requires Windows x64');
     const engine = resolveEngineDir(enginePath);
     const bundled = path.resolve(__dirname, '../static/tools/cmake/bin/cmake.exe');
@@ -23,7 +23,16 @@ function buildSceneRenderer(enginePath) {
     fs.mkdirSync(release, { recursive: true });
     fs.copyFileSync(path.join(build, 'Release/PinKSceneHost.exe'), path.join(release, 'PinKSceneHost.exe'));
     fs.copyFileSync(path.join(source, 'application.js'), path.join(release, 'pink-scene-application.js'));
+    await require('./build-simulator-runtime').buildSimulatorRuntime(engine, { editor: true });
+    const editor = path.join(engine, 'bin/native-scene-editor');
+    const preload = [
+        fs.readFileSync(path.join(source, 'editor-preload.js'), 'utf8'),
+        fs.readFileSync(require.resolve('core-js-bundle/minified'), 'utf8'),
+        fs.readFileSync(path.join(__dirname, '../dist/scene-runtime/editor-stub-preload.js'), 'utf8'),
+        fs.readFileSync(path.join(__dirname, '../dist/scene-runtime/editor-extends.bundle.js'), 'utf8'),
+    ];
+    fs.writeFileSync(path.join(editor, 'pink-editor-preload.js'), preload.join('\n;\n'));
 }
 
-if (require.main === module) buildSceneRenderer(parseCliEnginePath());
+if (require.main === module) buildSceneRenderer(parseCliEnginePath()).then(() => process.exit(0)).catch(error => { console.error(error); process.exit(1); });
 module.exports = { buildSceneRenderer };
