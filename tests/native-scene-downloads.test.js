@@ -2,7 +2,8 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { runInNewContext } = require('node:vm');
 
-const source = readFileSync(join(__dirname, '../native/scene-renderer/windows/application.js'), 'utf8');
+const renderer = join(__dirname, '../packages/native-scene-renderer/windows');
+const source = readFileSync(join(renderer, 'application.js'), 'utf8');
 const origin = 'http://localhost:9250';
 
 function editor({ fetch, files = new Set() } = {}) {
@@ -74,7 +75,7 @@ it('evaluates native System modules from the selected SDK and leaves other files
     const requireScript = jest.fn();
     const files = { 'pink-native-session.json': JSON.stringify({ enginePath: 'D:\\SDK' }), [sdkFile]: 'System.register([])' };
     class Element { remove() {} }
-    runInNewContext(readFileSync(join(__dirname, '../native/scene-renderer/windows/editor-preload.js'), 'utf8'), {
+    runInNewContext(readFileSync(join(renderer, 'editor-preload.js'), 'utf8'), {
         window, require: requireScript, document: { createElement: () => new Element() },
         jsb: { fileUtils: { getStringFromFile: path => files[path] } },
     });

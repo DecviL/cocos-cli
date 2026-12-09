@@ -18,6 +18,7 @@ e2e/**
 *.map
 packages/engine-compiler/src/**
 packages/engine-compiler/dist/**/*.map
+packages/native-scene-renderer/*/build/**
 
 # ===========================================
 # 配置文件
@@ -76,7 +77,7 @@ docs/dev/**
 # ===========================================
 # 工作流和脚本
 # ===========================================
-workflow/!(postinstall|utils|compiler-engine|install-engine|electron-rebuild|node-gyp-rebuild|build-simulator|build-simulator-runtime|simulator-artifact|engine-path|engine-compatibility|engine-diagnostics).js
+workflow/!(postinstall|utils|compiler-engine|install-engine|electron-rebuild|node-gyp-rebuild|build-simulator|build-simulator-runtime|build-scene-renderer|simulator-artifact|engine-path|engine-compatibility|engine-diagnostics).js
 
 # ===========================================
 # 发布和构建产物

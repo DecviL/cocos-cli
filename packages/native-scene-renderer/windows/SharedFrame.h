@@ -6,5 +6,6 @@
 namespace pink {
 void publishFrame();
 void releaseFrame(uint64_t sequence);
+void retireFrames();
 void sendMessage(const std::string &message);
 }

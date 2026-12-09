@@ -101,15 +101,22 @@ public:
             global->defineFunction("__pinkSceneFillRandom", _SE(fillRandom));
         }
         beforeTick.bind([this]() { tick(); });
-        runScript("jsb-adapter/web-adapter.js");
-        runScript("pink-editor-preload.js");
-        runScript("main.js");
+        if (!_wgetenv(L"PINK_SCENE_WAIT_FOR_RESOURCES")) startScripts();
         return 0;
     }
 private:
+    void startScripts() {
+        if (scriptsStarted) return;
+        scriptsStarted = true;
+        runScript("jsb-adapter/web-adapter.js");
+        runScript("pink-editor-preload.js");
+        runScript("main.js");
+    }
     cc::events::BeforeTick::Listener beforeTick;
     cc::Root *attached = nullptr;
+    bool scriptsStarted = false;
     bool visible = true;
+    int32_t editingFps = 0;
     std::string pending;
 
     void tick() {
@@ -150,8 +157,24 @@ private:
                     if (auto *root = cc::Root::getInstance()) root->resize(w, h, systemWindow->getWindowId());
                     cc::events::Resize::broadcast(w, h, systemWindow->getWindowId());
                 }
+            } else if (line == "boot") {
+                startScripts();
+            } else if (line == "park") {
+                visible = false;
+                pink::retireFrames();
+                if (!editingFps) {
+                    auto *platform = cc::BasePlatform::getPlatform();
+                    editingFps = platform->getFps();
+                    platform->setFps(15);
+                }
             } else if (line == "hide") visible = false;
-            else if (line == "show") visible = true;
+            else if (line == "show") {
+                if (editingFps) {
+                    cc::BasePlatform::getPlatform()->setFps(editingFps);
+                    editingFps = 0;
+                }
+                visible = true;
+            }
             else if (!line.empty() && line[0] == '{') {
                 se::AutoHandleScope scope;
                 se::Value handler;

@@ -18,6 +18,7 @@ tsconfig.tsbuildinfo
 **/node_modules/
 **/yarn.lock
 packages/engine/
+packages/native-scene-renderer/*/build/
 
 # packages
 packages/cc-module/editor

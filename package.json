@@ -75,14 +75,15 @@
     "author": "COCOS",
     "files": [
         "engine-compatibility.json",
-        "native/scene-renderer",
         "bin",
         "dist",
         "docs",
         "static",
         "workflow",
         "writablePath",
-        "packages/cc-module"
+        "packages/cc-module",
+        "packages/native-scene-renderer",
+        "!packages/native-scene-renderer/*/build/**"
     ],
     "overrides": {
         "fsevents": "2.3.3",

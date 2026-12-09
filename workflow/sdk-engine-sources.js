@@ -149,10 +149,12 @@ async function prepareSources(options) {
         const scripts = options.preparedCache ? ['sdk-source-compile.cjs', 'build-simulator-runtime.js', 'build-simulator.js', 'pack-sdk.js', 'sdk-engine-sources.js', 'sdk-prepared-cache.js', 'sdk-compiler-dependencies.js', 'engine-path.js'].map(file => [file, fs.readFileSync(path.join(__dirname, file), 'utf8')]) : [];
         if (options.preparedCache) scripts.push(['harness-lock', fs.readFileSync(path.join(__dirname, '../package-lock.json'), 'utf8')]);
         if (options.preparedCache && buildWindowsScene) {
-            const renderer = path.join(__dirname, '../native/scene-renderer/windows');
+            const { windowsRendererSource } = require('./build-scene-renderer');
             scripts.push(['build-scene-renderer.js', fs.readFileSync(path.join(__dirname, 'build-scene-renderer.js'), 'utf8')]);
-            for (const file of fs.readdirSync(renderer).sort()) {
-                scripts.push(['scene-renderer/' + file, fs.readFileSync(path.join(renderer, file), 'utf8')]);
+            const sources = fs.readdirSync(windowsRendererSource, { withFileTypes: true })
+                .filter(entry => entry.isFile()).map(entry => entry.name).sort();
+            for (const file of sources) {
+                scripts.push(['native-scene-renderer/windows/' + file, fs.readFileSync(path.join(windowsRendererSource, file), 'utf8')]);
             }
         }
         if (options.preparedCache && (process.env.SKIP_SIMULATOR_BUILD === '1' || process.env.SKIP_SIMULATOR_RUNTIME_BUILD === '1')) throw Error('Prepared SDK caching requires complete simulator builds');

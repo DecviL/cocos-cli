@@ -21,6 +21,7 @@ struct FrameSlot {
     GLuint framebuffer = 0;
     D3D11_TEXTURE2D_DESC desc{};
     uint64_t sequence = 0;
+    bool retire = false;
     ~FrameSlot() { if (shared) CloseHandle(shared); }
 };
 std::array<FrameSlot, 2> slots;
@@ -32,13 +33,19 @@ void check(HRESULT result, const char *operation) {
     if (FAILED(result)) throw std::runtime_error(std::string(operation) + " HRESULT=" + std::to_string(result));
 }
 
-void allocate(FrameSlot &slot, ID3D11Device *device, EGLDisplay display, UINT width, UINT height) {
+void discard(FrameSlot &slot) {
     if (slot.framebuffer) glDeleteFramebuffers(1, &slot.framebuffer);
     if (slot.texture) glDeleteTextures(1, &slot.texture);
+    slot.framebuffer = slot.texture = 0;
     if (slot.shared) { CloseHandle(slot.shared); slot.shared = nullptr; }
     slot.target.Reset();
     slot.mutex.Reset();
     slot.desc = {};
+    slot.retire = false;
+}
+
+void allocate(FrameSlot &slot, ID3D11Device *device, EGLDisplay display, UINT width, UINT height) {
+    discard(slot);
     slot.desc.Width = width;
     slot.desc.Height = height;
     slot.desc.MipLevels = slot.desc.ArraySize = slot.desc.SampleDesc.Count = 1;
@@ -150,6 +157,18 @@ void publishFrame() {
 }
 
 void releaseFrame(uint64_t sequence) {
-    for (auto &slot : slots) if (slot.sequence == sequence) slot.sequence = 0;
+    for (auto &slot : slots) {
+        if (slot.sequence == sequence) {
+            slot.sequence = 0;
+            if (slot.retire) discard(slot);
+        }
+    }
+}
+
+void retireFrames() {
+    for (auto &slot : slots) {
+        if (slot.sequence) slot.retire = true;
+        else discard(slot);
+    }
 }
 } // namespace pink

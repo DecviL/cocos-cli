@@ -3,6 +3,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseCliEnginePath, resolveEngineDir, getSimulatorReleaseDir } = require('./build-simulator');
+const windowsRendererSource = path.resolve(__dirname, '../packages/native-scene-renderer/windows');
 
 /** Builds the Windows editor host against the selected Cocos engine. */
 async function buildSceneRenderer(enginePath) {
@@ -10,8 +11,8 @@ async function buildSceneRenderer(enginePath) {
     const engine = resolveEngineDir(enginePath);
     const bundled = path.resolve(__dirname, '../static/tools/cmake/bin/cmake.exe');
     const cmake = fs.existsSync(bundled) ? bundled : 'cmake';
-    const source = path.resolve(__dirname, '../native/scene-renderer/windows');
-    const build = path.resolve(engine, 'bin/.cache/pink-native-renderer');
+    const source = windowsRendererSource;
+    const build = path.resolve(engine, 'bin/.cache/native-scene-renderer/windows');
     const release = getSimulatorReleaseDir(engine);
     const run = args => {
         const result = spawnSync(cmake, args, { stdio: 'inherit', windowsHide: true });
@@ -32,7 +33,11 @@ async function buildSceneRenderer(enginePath) {
         fs.readFileSync(path.join(__dirname, '../dist/scene-runtime/editor-extends.bundle.js'), 'utf8'),
     ];
     fs.writeFileSync(path.join(editor, 'pink-editor-preload.js'), preload.join('\n;\n'));
+    // Publish the capability only after the matching host binary, JSB application and SDK are installed.
+    const manifestPath = path.join(editor, 'src', 'simulator-artifact.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    fs.writeFileSync(manifestPath, JSON.stringify({ ...manifest, deferredSceneOpen: true }, null, 2) + '\n');
 }
 
 if (require.main === module) buildSceneRenderer(parseCliEnginePath()).then(() => process.exit(0)).catch(error => { console.error(error); process.exit(1); });
-module.exports = { buildSceneRenderer };
+module.exports = { buildSceneRenderer, windowsRendererSource };
