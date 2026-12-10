@@ -80,13 +80,198 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
         });
     }
 
-    async function connectEditor(runtime, env) {
+    // Shared hosting retains native Scene objects inside one editor runtime.
+    function connectSharedEditor(runtime, env, cc, route) {
+        const { Editor, Undo, Selection, Camera, Animation, Engine, Gizmo } = runtime.Service;
+        const editor = runtime.nativeScene;
+        const director = cc.director;
+        const documents = new Map();
+        let active;
+        let foreground;
+        let queue = Promise.resolve();
+
+        async function suspend() {
+            if (!active) return;
+            const scene = director.getScene();
+            if (!scene || director._scene !== scene) throw new Error('Unexpected Cocos director state');
+            active.animation = await Animation.queryState();
+            if (active.animation.active || Undo.hasActiveRecording() || Undo.isGroupActive() || Undo.isApplying()) {
+                throw new Error('Finish the active scene operation before switching scenes');
+            }
+            active.root = scene;
+            active.uuid = Editor.getCurrentEditorUuid();
+            active.undo = Undo._undoMgr;
+            active.selection = Selection.query();
+            active.is2D = Camera.is2D;
+            if (active.is2D) {
+                const controller = Camera.controller2D;
+                active.view2D = { x: controller.grid.xAxisOffset, y: controller.grid.yAxisOffset, scale: controller.scale2D };
+            } else {
+                active.view3D = Camera.getCurCameraInfo();
+            }
+            active.tool = Gizmo.transformToolName;
+            send({ frameView: null });
+            route.view = undefined;
+            editor.dispose();
+            Selection.clear();
+            Editor.emit('editor:close');
+            scene._activate(false);
+            // Leave the instance in Editor.editorMap and bypass the director's normal destruction path.
+            director._scene = null;
+            Editor.currentEditorUuid = null;
+            Editor.isOpen = false;
+            Editor.invalidateEditorSession();
+            active = undefined;
+        }
+
+        async function activate(document) {
+            if (active === document) return;
+            await suspend();
+            const { root, uuid, undo, selection } = document;
+            Undo._undoMgr = undo ?? new Undo._undoMgr.constructor({ snapshotAdapter: Undo._createSceneSnapshotAdapter() });
+            const open = Editor.open;
+            if (root) {
+                Editor.open = async () => {
+                    EditorExtends.Node.clear();
+                    EditorExtends.Component.clear();
+                    director.runSceneImmediate(root);
+                    Editor.currentEditorUuid = uuid;
+                    Editor.isOpen = true;
+                    Editor.invalidateEditorSession();
+                    Editor.emit('editor:open', root);
+                };
+            }
+            active = document;
+            route.view = document.view;
+            route.restoringToolbar = true;
+            env.scene = document.scene;
+            try {
+                await editor.open(document.scene, document.cameraScreen);
+                // The gizmo setter updates both the camera mode and the viewport's XYZ indicator.
+                Gizmo.is2D = root ? document.is2D : Camera.is2D;
+                if (root) {
+                    if (document.is2D) {
+                        const controller = Camera.controller2D;
+                        const { x, y, scale } = document.view2D;
+                        // The persisted content bounds are for fitting; the grid offsets preserve the live pan exactly.
+                        controller.setScale2D(scale);
+                        controller.grid.xAxisSync(x, scale);
+                        controller.grid.yAxisSync(y, scale);
+                        controller.adjustCamera(true);
+                    } else {
+                        Camera.focus(null, document.view3D, true);
+                    }
+                    if (document.tool) Gizmo.transformToolName = document.tool;
+                    for (const path of [...selection].reverse()) Selection.select(path);
+                    send({ event: 'dirty:changed', view: document.view, data: Undo.isDirty() });
+                    send({ event: 'undo:changed', view: document.view });
+                }
+                const state = await editor.dispatch({ method: 'control', params: { service: 'Engine', method: 'repaintInEditMode', args: [] } });
+                send({ event: 'native:toolbar-state', view: document.view, data: state });
+            } catch (error) {
+                active = undefined;
+                route.view = undefined;
+                throw error;
+            } finally {
+                route.restoringToolbar = false;
+                Editor.open = open;
+            }
+        }
+
+        async function display(document) {
+            await activate(document);
+            foreground = document;
+            send({ frameView: document.view });
+            Engine.forceRepaintInEditMode();
+        }
+
+        async function dispatch(method, params) {
+            if (method === 'shared-open') {
+                const document = { view: params.view, scene: params.scene, cameraScreen: params.cameraScreen };
+                if ([...documents.values()].some(other => other.scene === document.scene)) {
+                    throw new Error('The shared scene host can only open one tab per scene');
+                }
+                const previous = foreground;
+                try {
+                    await display(document);
+                    documents.set(document.view, document);
+                } catch (error) {
+                    if (previous && active !== previous) await display(previous);
+                    throw error;
+                }
+                return;
+            }
+            const document = documents.get(params.view);
+            if (!document) return;
+            if (method === 'shared-show') {
+                document.cameraScreen = params.cameraScreen;
+                await display(document);
+            } else if (method === 'shared-close') {
+                if (document === active) {
+                    await suspend();
+                    // Move the editor's persistent camera and gizmos out before destroying this root.
+                    director.runSceneImmediate(new cc.Scene(''));
+                }
+                document.root.destroy();
+                Editor.editorMap.delete(document.uuid);
+                documents.delete(document.view);
+                if (foreground === document) foreground = undefined;
+                if (!documents.size) {
+                    // The retained graphs own their assets until the last tab closes.
+                    editor.pause();
+                    Engine.forceRepaintInEditMode();
+                    cc.assetManager.releaseUnusedAssets();
+                }
+            } else if (method === 'shared-dispatch') {
+                const request = params.request;
+                if (document !== active) {
+                    const { target, method: name } = request.params ?? {};
+                    if (request.method === 'pointer' || request.method === 'key') return;
+                    if (request.method === 'scene:invoke') {
+                        if (target === 'animation' && name === 'query-state') return document.animation;
+                        if (target === 'selection' && name === 'query') return document.selection;
+                        if (target === 'undo' && name === 'is-dirty') return document.undo.isDirty();
+                        if (target === 'undo' && name === 'can-undo') return document.undo.canUndo();
+                        if (target === 'redo' && name === 'can-redo') return document.undo.canRedo();
+                    }
+                    try {
+                        await activate(document);
+                        return await editor.dispatch(request);
+                    } finally {
+                        if (foreground && active !== foreground) await display(foreground);
+                    }
+                }
+                return editor.dispatch(request);
+            }
+        }
+
+        globalThis.__pinkSceneReceive = line => {
+            const { id, method, params } = JSON.parse(line);
+            queue = queue.then(async () => {
+                try {
+                    const value = await dispatch(method, params);
+                    if (id) send({ id, value });
+                } catch (error) {
+                    if (id) send({ id, error: String(error) });
+                    else send({ diagnostic: String(error.stack || error) });
+                }
+            });
+        };
+        editor.pause();
+        send({ prepared: true, sharedScenes: true });
+    }
+
+    async function connectEditor(runtime, env, cc, route) {
         const editor = runtime.nativeScene;
         if (!editor) {
             throw new Error('The installed PinK Scene Editor extension lacks native scene support. Update SUD.pink-scene-editor and restart PinK.');
         }
         // Creator edit-mode components look up the active camera through this global.
         globalThis.cce.Camera ??= runtime.Service.Camera;
+        if (env.sharedSceneHost && env.deferredSceneOpen) {
+            connectSharedEditor(runtime, env, cc, route);
+            return;
+        }
 
         async function open(scene, cameraScreen) {
             env.scene = scene;
@@ -179,15 +364,21 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
                     load(new URL('scene-bundle.js', env.runtimeResourceBase).href),
                 ]);
                 const modules = Object.fromEntries(entries);
+                const route = {};
                 const runtime = await bundle.createRuntime({ apiVersion: 1, identity: loader, modules, environment: env }, {
                     backendBaseUrl: env.serverURL,
                     mode: 'host',
                     nativeScene: {
-                        emit: (event, data) => send({ event, data }),
+                        emit: (event, data) => {
+                            // Ignore intermediate toolbar snapshots while restoring a shared scene.
+                            if (event !== 'native:toolbar-state' || !route.restoringToolbar) {
+                                send({ event, data, view: route.view });
+                            }
+                        },
                         releaseUnusedAssets: () => cc.assetManager.releaseUnusedAssets(),
                     },
                 });
-                await connectEditor(runtime, env);
+                await connectEditor(runtime, env, cc, route);
             } catch (error) {
                 const cause = error.errors?.[0] || error;
                 send({ fatal: String(cause) + (cause.cause ? ' — ' + cause.cause : '') });

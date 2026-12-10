@@ -84,8 +84,9 @@ public:
         cc::pipeline::GlobalDSManager::setDescriptorSetLayout();
         cc::ISystemWindowInfo window;
         window.title = "PinK Scene Host";
-        window.width = 640;
-        window.height = 480;
+        const bool prewarming = _wgetenv(L"PINK_SCENE_WAIT_FOR_RESOURCES") != nullptr;
+        window.width = prewarming ? 1 : 640;
+        window.height = prewarming ? 1 : 480;
         window.flags = cc::ISystemWindow::CC_WINDOW_HIDDEN | cc::ISystemWindow::CC_WINDOW_RESIZABLE;
         CC_GET_PLATFORM_INTERFACE(cc::ISystemWindowManager)->createWindow(window);
         if (cc::CocosApplication::init() != 0) return 1;
@@ -101,7 +102,7 @@ public:
             global->defineFunction("__pinkSceneFillRandom", _SE(fillRandom));
         }
         beforeTick.bind([this]() { tick(); });
-        if (!_wgetenv(L"PINK_SCENE_WAIT_FOR_RESOURCES")) startScripts();
+        if (!prewarming) startScripts();
         return 0;
     }
 private:
@@ -117,7 +118,18 @@ private:
     bool scriptsStarted = false;
     bool visible = true;
     int32_t editingFps = 0;
+    ULONGLONG reclaimAfter = 0;
     std::string pending;
+
+    void background() {
+        if (editingFps) return;
+        auto *platform = cc::BasePlatform::getPlatform();
+        editingFps = platform->getFps();
+        platform->setFps(15);
+        pink::retireFrames();
+        // Give short tab switches a chance to finish before collecting the idle JS heap.
+        reclaimAfter = GetTickCount64() + 500;
+    }
 
     void tick() {
         auto *root = cc::Root::getInstance();
@@ -159,19 +171,16 @@ private:
                 }
             } else if (line == "boot") {
                 startScripts();
-            } else if (line == "park") {
+            } else if (line == "park" || line == "hide") {
                 visible = false;
-                pink::retireFrames();
-                if (!editingFps) {
-                    auto *platform = cc::BasePlatform::getPlatform();
-                    editingFps = platform->getFps();
-                    platform->setFps(15);
-                }
-            } else if (line == "hide") visible = false;
-            else if (line == "show") {
+                // The initial hide precedes boot. Keep startup at full speed until park.
+                if (scriptsStarted) background();
+            } else if (line == "show") {
                 if (editingFps) {
                     cc::BasePlatform::getPlatform()->setFps(editingFps);
                     editingFps = 0;
+                    if (!reclaimAfter) v8::Isolate::GetCurrent()->IsolateInForegroundNotification();
+                    reclaimAfter = 0;
                 }
                 visible = true;
             }
@@ -182,6 +191,15 @@ private:
                 if (global->getProperty("__pinkSceneReceive", &handler) && handler.isObject() && handler.toObject()->isFunction())
                     handler.toObject()->call({se::Value(line)}, global);
             }
+        }
+        if (reclaimAfter && GetTickCount64() >= reclaimAfter) {
+            reclaimAfter = 0;
+            auto *isolate = v8::Isolate::GetCurrent();
+            isolate->IsolateInBackgroundNotification();
+            isolate->LowMemoryNotification();
+            pink::trimGraphicsMemory();
+            HEAP_OPTIMIZE_RESOURCES_INFORMATION heap{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0};
+            HeapSetInformation(nullptr, HeapOptimizeResources, &heap, sizeof(heap));
         }
         if (pending.size() > 1024 * 1024) throw std::runtime_error("Scene input message exceeds limit");
     }

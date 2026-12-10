@@ -4,7 +4,7 @@
 #include "cocos/renderer/gfx-gles-common/gles2w.h"
 #include "cocos/renderer/gfx-gles-common/gles3w.h"
 #include <d3d11.h>
-#include <dxgi1_2.h>
+#include <dxgi1_3.h>
 #include <wrl/client.h>
 #include <io.h>
 #include <array>
@@ -169,6 +169,21 @@ void retireFrames() {
     for (auto &slot : slots) {
         if (slot.sequence) slot.retire = true;
         else discard(slot);
+    }
+}
+
+void trimGraphicsMemory() {
+    const auto display = eglGetCurrentDisplay();
+    EGLAttrib eglDevice{}, devicePointer{};
+    if (display == EGL_NO_DISPLAY || !eglQueryDisplayAttribEXT || !eglQueryDeviceAttribEXT ||
+        !eglQueryDisplayAttribEXT(display, EGL_DEVICE_EXT, &eglDevice) ||
+        !eglQueryDeviceAttribEXT(reinterpret_cast<EGLDeviceEXT>(eglDevice), EGL_D3D11_DEVICE_ANGLE, &devicePointer) ||
+        !devicePointer) return;
+    auto *device = reinterpret_cast<ID3D11Device *>(devicePointer);
+    ComPtr<IDXGIDevice3> dxgi;
+    if (SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgi)))) {
+        glFlush();
+        dxgi->Trim();
     }
 }
 } // namespace pink
