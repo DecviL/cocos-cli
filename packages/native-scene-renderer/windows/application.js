@@ -4,6 +4,21 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
     let editorCC;
     const send = message => globalThis.__pinkSceneSend(JSON.stringify(message));
 
+    // Creator pipeline modules resolve their asset directories at module evaluation time.
+    function installProjectGlobals(cc, env) {
+        window.Editor.Project ??= {};
+        window.Editor.Project.path = env.projectPath.replace(/\\/g, '/');
+        // The editor script executor invalidates plugin entries through require.cache.
+        window.require.cache ??= Object.create(null);
+        // JSB loads scripts by filename. Use the engine's path utilities for bare path imports.
+        window.require = new Proxy(window.require, {
+            apply(load, receiver, args) {
+                if (args[0] === 'path' || args[0] === 'node:path') return cc.path;
+                return Reflect.apply(load, receiver, args);
+            },
+        });
+    }
+
     // The editor's asset routes serve files from the registered AssetDB libraries.
     // Keep the engine's URL, cache key and parser; only change where the downloader reads the bytes.
     function installEditorDownloads(cc, env) {
@@ -65,10 +80,13 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
         });
     }
 
-    async function connectEditor(editor, env) {
+    async function connectEditor(runtime, env) {
+        const editor = runtime.nativeScene;
         if (!editor) {
             throw new Error('The installed PinK Scene Editor extension lacks native scene support. Update SUD.pink-scene-editor and restart PinK.');
         }
+        // Creator edit-mode components look up the active camera through this global.
+        globalThis.cce.Camera ??= runtime.Service.Camera;
 
         async function open(scene, cameraScreen) {
             env.scene = scene;
@@ -113,6 +131,7 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
         async start() {
             try {
                 const env = window.WebEnv, cc = this.cc, loader = globalThis.System;
+                installProjectGlobals(cc, env);
                 installEditorDownloads(cc, env);
                 const load = async id => {
                     try { return await loader.import(id); } finally { globalThis.System = loader; }
@@ -168,7 +187,7 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
                         releaseUnusedAssets: () => cc.assetManager.releaseUnusedAssets(),
                     },
                 });
-                await connectEditor(runtime.nativeScene, env);
+                await connectEditor(runtime, env);
             } catch (error) {
                 const cause = error.errors?.[0] || error;
                 send({ fatal: String(cause) + (cause.cause ? ' — ' + cause.cause : '') });

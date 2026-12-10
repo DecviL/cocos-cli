@@ -1,3 +1,4 @@
+const { EventEmitter } = require('node:events');
 const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { runInNewContext } = require('node:vm');
@@ -6,12 +7,18 @@ const renderer = join(__dirname, '../packages/native-scene-renderer/windows');
 const source = readFileSync(join(renderer, 'application.js'), 'utf8');
 const origin = 'http://localhost:9250';
 
-function editor({ fetch, files = new Set() } = {}) {
+function editor({ fetch, files = new Set(), engine, runtime } = {}) {
     const original = jest.fn((url, options, done) => done(null, url));
     const handlers = { '.json': original, bundle: original };
     const downloader = { handlers, bundleVers: {}, register: (type, handler) => { handlers[type] = handler; } };
-    const cc = { assetManager: { downloader } };
-    const window = { WebEnv: { serverURL: origin, libraryPaths: ['C:\\project\\library', 'D:\\engine\\library'] }, eval: jest.fn() };
+    const cc = { assetManager: { downloader }, path: require('node:path').posix, ...engine };
+    const requireScript = jest.fn();
+    const window = {
+        WebEnv: { serverURL: origin, projectPath: 'C:\\project', libraryPaths: ['C:\\project\\library', 'D:\\engine\\library'] },
+        Editor: { Message: {} },
+        require: requireScript,
+        eval: jest.fn(),
+    };
     let Application;
     const System = {
         register: (_, declare) => {
@@ -21,17 +28,61 @@ function editor({ fetch, files = new Set() } = {}) {
         },
         resolve: id => id, set: () => {},
         // The native entry installs its downloaders before requesting the engine services.
-        import: () => new Promise(() => {}),
+        import: runtime ? async () => ({ createRuntime: () => runtime }) : () => new Promise(() => {}),
     };
-    runInNewContext(source, { System, window, fetch, jsb: { fileUtils: { isFileExist: file => files.has(file) } } });
+    const cce = {}, messages = [];
+    if (runtime) Object.assign(window.WebEnv, { capabilityIds: [], runtimeResourceBase: origin });
+    runInNewContext(source, {
+        System, window, fetch, cce, URL, __pinkSceneSend: line => messages.push(JSON.parse(line)),
+        jsb: { fileUtils: { isFileExist: file => files.has(file) } },
+    });
     const app = new Application();
     app.init(cc);
-    void app.start();
+    const started = app.start();
     const load = (type, url, options = {}) => new Promise((resolve, reject) => {
         handlers[type](url, options, (err, value) => err ? reject(err) : resolve(value));
     });
-    return { load, original, window };
+    return { load, original, window, requireScript, started, cce, messages };
 }
+
+it('provides Creator project paths before pipeline scripts run and keeps JSB file loading', () => {
+    const { window, requireScript } = editor();
+    const { Project } = window.Editor;
+    expect(Project.path).toBe('C:/project');
+    expect(window.require.cache).toBeDefined();
+    const path = window.require('path');
+    expect(path.join(Project.path, 'assets')).toBe('C:/project/assets');
+    expect(window.require('node:path')).toBe(path);
+    window.require('assets/main/index.js');
+    expect(requireScript.mock.calls).toEqual([['assets/main/index.js']]);
+});
+
+it('preserves the project pipeline selection for the native editor camera', async () => {
+    const director = new EventEmitter();
+    const camera = { cameraUsage: 2, usePostProcess: true, pipeline: '' };
+    const Service = { Camera: { camera: { camera } }, Engine: { repaintInEditMode: jest.fn() } };
+    class PostProcessBuilder {
+        pipelines = new Map([
+            ['default', [{ enableInAllEditorCamera: true }]],
+            ['custom', [{ enableInAllEditorCamera: false }]],
+        ]);
+        getCameraPasses() { return this.pipelines.get('custom'); }
+    }
+    const { started, cce, messages } = editor({
+        engine: {
+            physics: { selector: { switchTo() {} } }, Game: {}, game: { init() {}, once() {} },
+            director, Director: { EVENT_AFTER_RENDER: 'render' }, renderer: { scene: { CameraUsage: { SCENE_VIEW: 2 } } },
+            macro: {}, rendering: { getCustomPipeline: () => new PostProcessBuilder() }, postProcess: { PostProcessBuilder },
+        },
+        fetch: async () => ({ ok: true, json: async () => [] }),
+        runtime: { Service, nativeScene: { open() {} } },
+    });
+    await started;
+    expect(messages).toEqual([{ ready: true }]);
+    expect(cce.Camera).toBe(Service.Camera);
+    director.emit('render');
+    expect(camera.pipeline).toBe('');
+});
 
 it('reads the current library file in mount order and retains the server transport for other URLs', async () => {
     const tail = 'ab/ab123@mesh.json';

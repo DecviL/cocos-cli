@@ -1,9 +1,11 @@
 /* global window */
+import { createProjectPath } from './project-path.js';
 
 window.CC_EDITOR = true;
 const serverUrl = window.WebEnv.serverURL;
 
 window.Editor = {
+    Project: { path: window.WebEnv.projectPath },
     Message: {
         request: async function (target, method, uuid) {
             if (method === 'query-asset-info') {
@@ -44,6 +46,15 @@ window.Editor = {
 };
 
 if (typeof window.require === 'undefined') {
+    const path = createProjectPath(window.WebEnv.projectPath);
+    window.cce ??= {};
+    if (!('Camera' in window.cce)) {
+        Object.defineProperty(window.cce, 'Camera', {
+            configurable: true,
+            get: () => window.cli?.Scene?.Camera,
+        });
+    }
+
     const fsMock = {
         readFile: function (filePath) {
             const requestUrl = `${serverUrl}/engine/read-file-sync?path=${encodeURIComponent(filePath)}`;
@@ -82,7 +93,9 @@ if (typeof window.require === 'undefined') {
         if (name === 'fs' || name === 'fs-extra') {
             return fsMock;
         }
-
+        if (name === 'path' || name === 'node:path') {
+            return path;
+        }
         if (name.endsWith('.js') || name.includes('\\') || name.includes('/')) {
             try {
                 const buf = fsMock.readFileSync(name);

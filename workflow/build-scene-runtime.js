@@ -605,6 +605,19 @@ async function buildEditorExtends() {
     console.log('[Build] Successfully bundled editor-extends to', outputFile);
 }
 
+async function buildEditorPreload(out) {
+    const bundle = await rollup({
+        input: path.join(__dirname, '../src/core/scene/runtime/browser-assets/editor-stub-preload.js'),
+        plugins: [nodeResolve({ browser: true }), commonjs()],
+    });
+    try {
+        // JSB concatenates the same preload with its runtime scripts.
+        await bundle.write({ file: path.join(out, 'editor-stub-preload.js'), format: 'iife' });
+    } finally {
+        await bundle.close();
+    }
+}
+
 async function main() {
     const root = path.resolve(__dirname, '..');
     const out = path.join(root, 'dist/scene-runtime');
@@ -615,8 +628,9 @@ async function main() {
     fs.mkdirSync(out, { recursive: true });
     await buildEditorExtends();
     await buildSceneRuntime();
+    await buildEditorPreload(out);
     require('./build-scene-polyfills').buildScenePolyfills(out);
-    for (const name of ['editor-stub-preload.js', 'module-map-runtime.js', 'runtime-resources.js', 'loader.js', 'host.js']) {
+    for (const name of ['module-map-runtime.js', 'runtime-resources.js', 'loader.js', 'host.js']) {
         fs.copyFileSync(path.join(root, 'src/core/scene/runtime/browser-assets', name), path.join(out, name));
     }
     const files = [];
@@ -630,5 +644,5 @@ async function main() {
     // versioned feature so existing protocol 2 extensions can keep using this manifest.
     fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({ apiVersion: 1, capabilitiesApiVersion: 1, cliVersion: require('../package.json').version, buildId, loader: './' + buildId + '/loader.js', importMap: './' + buildId + '/import-map.json' }, null, 2));
 }
-module.exports = { createBrowserRuntimeFacade, buildSceneRuntime, buildEditorExtends, main };
+module.exports = { createBrowserRuntimeFacade, buildSceneRuntime, buildEditorExtends, buildEditorPreload, main };
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
