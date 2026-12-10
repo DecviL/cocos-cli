@@ -16159,7 +16159,7 @@ declare class EngineService extends BaseService<IEngineEvents> implements IEngin
     private _particleSelectedUUIDs;
     private _stoppedParticleSet;
     init(): Promise<void>;
-    setTimeout(callback: any, time: number): void;
+    setTimeout(callback: any, time: number, useAnimationFrame?: boolean): void;
     clearTimeout(): void;
     repaintInEditMode(): Promise<void>;
     forceRepaintInEditMode(): void;
