@@ -1,8 +1,8 @@
 # Simulator compilation and artifacts
 
-Windows x64 native builds also produce `PinKSceneHost.exe` and `pink-scene-application.js` in the simulator Release directory. With existing simulator and runtime artifacts, use `npm run build:scene-renderer:windows` to rebuild just the editor host. PinK supplies ANGLE, and the host shares its rendered scene through DXGI NT handles.
+Native builds on macOS (Apple Silicon and Intel) and Windows x64 also install a scene host and `pink-scene-application.js` in the simulator Release directory. On macOS, `PinKSceneHost` renders with Metal and transfers IOSurfaces over a Mach port. On Windows, `PinKSceneHost.exe` renders with PinK’s ANGLE and shares frames through DXGI NT handles. With existing simulator and runtime artifacts, run `npm run build:scene-renderer` to rebuild the editor host for the current platform.
 
-The host in `packages/native-scene-renderer/windows` handles JSB startup, asset loading and frame transport. Native editing requires a version of `pink-scene-editor-extension` whose `scene-bundle.js` provides the `nativeScene` adapter for camera controls, gizmos, node editing and event forwarding.
+The host in `packages/native-scene-renderer` handles JSB startup, asset loading and frame transport. Native editing requires a version of `pink-scene-editor-extension` whose `scene-bundle.js` provides the `nativeScene` adapter for camera controls, gizmos, node editing and event forwarding.
 
 The CLI owns native simulator and engine runtime compilation, artifact discovery, and build events. Preview servers, resource preparation, simulator process sessions and the former simulator preview command belong to the private editor package. Running an ordinary built project remains supported.
 

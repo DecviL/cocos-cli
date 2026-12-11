@@ -19,6 +19,29 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
         });
     }
 
+    // The standalone engine omits the CC_EDITOR C++ attachment notifications.
+    // Reuse JSB's recursive editor registration when a subtree enters or leaves the active scene.
+    function trackEditorNodes(cc) {
+        const proto = cc.Node?.prototype;
+        if (!proto?._registerIfAttached) return;
+        const added = proto._onChildAdded;
+        const removed = proto._onChildRemoved;
+        proto._onChildAdded = function (child) {
+            const scene = cc.director.getScene();
+            if (scene && this.isChildOf(scene) && !EditorExtends.Node.getNode(child.uuid)) {
+                child._registerIfAttached(true);
+            }
+            return added.call(this, child);
+        };
+        proto._onChildRemoved = function (child) {
+            const scene = cc.director.getScene();
+            if (scene && this.isChildOf(scene) && !child.isChildOf(scene) && EditorExtends.Node.getNode(child.uuid)) {
+                child._registerIfAttached(false);
+            }
+            return removed.call(this, child);
+        };
+    }
+
     // The editor's asset routes serve files from the registered AssetDB libraries.
     // Keep the engine's URL, cache key and parser; only change where the downloader reads the bytes.
     function installEditorDownloads(cc, env) {
@@ -318,6 +341,7 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
                 const env = window.WebEnv, cc = this.cc, loader = globalThis.System;
                 installProjectGlobals(cc, env);
                 installEditorDownloads(cc, env);
+                trackEditorNodes(cc);
                 const load = async id => {
                     try { return await loader.import(id); } finally { globalThis.System = loader; }
                 };

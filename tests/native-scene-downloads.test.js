@@ -3,11 +3,11 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { runInNewContext } = require('node:vm');
 
-const renderer = join(__dirname, '../packages/native-scene-renderer/windows');
+const renderer = join(__dirname, '../packages/native-scene-renderer');
 const source = readFileSync(join(renderer, 'application.js'), 'utf8');
 const origin = 'http://localhost:9250';
 
-function editor({ fetch, files = new Set(), engine, runtime } = {}) {
+function editor({ fetch, files = new Set(), engine, runtime, editorExtends } = {}) {
     const original = jest.fn((url, options, done) => done(null, url));
     const handlers = { '.json': original, bundle: original };
     const downloader = { handlers, bundleVers: {}, register: (type, handler) => { handlers[type] = handler; } };
@@ -33,7 +33,7 @@ function editor({ fetch, files = new Set(), engine, runtime } = {}) {
     const cce = {}, messages = [];
     if (runtime) Object.assign(window.WebEnv, { capabilityIds: [], runtimeResourceBase: origin });
     runInNewContext(source, {
-        System, window, fetch, cce, URL, __pinkSceneSend: line => messages.push(JSON.parse(line)),
+        System, window, fetch, cce, URL, EditorExtends: editorExtends, __pinkSceneSend: line => messages.push(JSON.parse(line)),
         jsb: { fileUtils: { isFileExist: file => files.has(file) } },
     });
     const app = new Application();
@@ -55,6 +55,30 @@ it('provides Creator project paths before pipeline scripts run and keeps JSB fil
     expect(window.require('node:path')).toBe(path);
     window.require('assets/main/index.js');
     expect(requireScript.mock.calls).toEqual([['assets/main/index.js']]);
+});
+
+it('registers newly attached JSB subtrees and preserves their index when reparented within the scene', () => {
+    const indexed = new Map(), registrations = [];
+    class Node {
+        constructor(uuid, parent) { this.uuid = uuid; this.parent = parent; }
+        isChildOf(root) { return this === root || Boolean(this.parent?.isChildOf(root)); }
+        _registerIfAttached(attached) {
+            registrations.push(attached);
+            if (attached) indexed.set(this.uuid, this);
+            else indexed.delete(this.uuid);
+        }
+        _onChildAdded() {}
+        _onChildRemoved() {}
+    }
+    const root = new Node('root'), parent = new Node('parent', root), child = new Node('child', root);
+    editor({ engine: { Node, director: { getScene: () => root } }, editorExtends: { Node: { getNode: uuid => indexed.get(uuid) } } });
+    root._onChildAdded(child);
+    child.parent = parent;
+    root._onChildRemoved(child);
+    parent._onChildAdded(child);
+    child.parent = null;
+    parent._onChildRemoved(child);
+    expect(registrations).toEqual([true, false]);
 });
 
 it('preserves the project pipeline selection for the native editor camera', async () => {

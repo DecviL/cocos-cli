@@ -1,4 +1,4 @@
-#include "SharedFrame.h"
+#include "../SceneHost.h"
 #include "cocos/renderer/gfx-base/GFXDevice.h"
 #include "cocos/renderer/gfx-gles-common/eglw.h"
 #include "cocos/renderer/gfx-gles-common/gles2w.h"
@@ -173,6 +173,8 @@ void retireFrames() {
 }
 
 void trimGraphicsMemory() {
+    HEAP_OPTIMIZE_RESOURCES_INFORMATION heap{HEAP_OPTIMIZE_RESOURCES_CURRENT_VERSION, 0};
+    HeapSetInformation(nullptr, HeapOptimizeResources, &heap, sizeof(heap));
     const auto display = eglGetCurrentDisplay();
     EGLAttrib eglDevice{}, devicePointer{};
     if (display == EGL_NO_DISPLAY || !eglQueryDisplayAttribEXT || !eglQueryDeviceAttribEXT ||

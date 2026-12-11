@@ -3,31 +3,42 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { parseCliEnginePath, resolveEngineDir, getSimulatorReleaseDir } = require('./build-simulator');
-const windowsRendererSource = path.resolve(__dirname, '../packages/native-scene-renderer/windows');
+const rendererSource = path.resolve(__dirname, '../packages/native-scene-renderer');
 
-/** Builds the Windows editor host against the selected Cocos engine. */
+function getRendererPlatform(platform = process.platform, arch = process.arch) {
+    if (platform === 'win32' && arch === 'x64') return 'windows';
+    if (platform === 'darwin' && (arch === 'arm64' || arch === 'x64')) return 'macos';
+    return undefined;
+}
+
+/** Builds the native editor host against the selected Cocos engine. */
 async function buildSceneRenderer(enginePath) {
-    if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('The native scene renderer requires Windows x64');
+    const platform = getRendererPlatform();
+    if (!platform) throw new Error(`No native scene renderer for ${process.platform}/${process.arch}`);
+    const windows = platform === 'windows';
     const engine = resolveEngineDir(enginePath);
-    const bundled = path.resolve(__dirname, '../static/tools/cmake/bin/cmake.exe');
+    const bundled = path.resolve(__dirname, '../static/tools/cmake/bin', windows ? 'cmake.exe' : 'cmake');
     const cmake = fs.existsSync(bundled) ? bundled : 'cmake';
-    const source = windowsRendererSource;
-    const build = path.resolve(engine, 'bin/.cache/native-scene-renderer/windows');
+    const source = path.join(rendererSource, platform);
+    const build = path.resolve(engine, 'bin/.cache/native-scene-renderer', windows ? platform : platform + '-' + process.arch);
     const release = getSimulatorReleaseDir(engine);
     const run = args => {
         const result = spawnSync(cmake, args, { stdio: 'inherit', windowsHide: true });
         if (result.error) throw result.error;
         if (result.status !== 0) throw new Error('CMake scene renderer build failed');
     };
-    run(['-S', source, '-B', build, '-G', 'Visual Studio 17 2022', '-A', 'x64', '-DCOCOS_ENGINE=' + engine.replaceAll('\\', '/'), '-DCMAKE_CONFIGURATION_TYPES=Release']);
+    const generator = windows ? ['-G', 'Visual Studio 17 2022', '-A', 'x64', '-DCMAKE_CONFIGURATION_TYPES=Release']
+        : ['-G', 'Unix Makefiles', '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0', '-DCMAKE_OSX_ARCHITECTURES=' + (process.arch === 'arm64' ? 'arm64' : 'x86_64')];
+    run(['-S', source, '-B', build, ...generator, '-DCOCOS_ENGINE=' + engine.replaceAll('\\', '/')]);
     run(['--build', build, '--config', 'Release', '--target', 'PinKSceneHost', '--parallel', '4']);
     fs.mkdirSync(release, { recursive: true });
-    fs.copyFileSync(path.join(build, 'Release/PinKSceneHost.exe'), path.join(release, 'PinKSceneHost.exe'));
-    fs.copyFileSync(path.join(source, 'application.js'), path.join(release, 'pink-scene-application.js'));
+    const host = windows ? 'PinKSceneHost.exe' : 'PinKSceneHost';
+    fs.copyFileSync(path.join(build, windows ? 'Release' : '', host), path.join(release, host));
+    fs.copyFileSync(path.join(rendererSource, 'application.js'), path.join(release, 'pink-scene-application.js'));
     await require('./build-simulator-runtime').buildSimulatorRuntime(engine, { editor: true });
     const editor = path.join(engine, 'bin/native-scene-editor');
     const preload = [
-        fs.readFileSync(path.join(source, 'editor-preload.js'), 'utf8'),
+        fs.readFileSync(path.join(rendererSource, 'editor-preload.js'), 'utf8'),
         fs.readFileSync(require.resolve('core-js-bundle/minified'), 'utf8'),
         fs.readFileSync(path.join(__dirname, '../dist/scene-runtime/editor-stub-preload.js'), 'utf8'),
         fs.readFileSync(path.join(__dirname, '../dist/scene-runtime/editor-extends.bundle.js'), 'utf8'),
@@ -40,4 +51,4 @@ async function buildSceneRenderer(enginePath) {
 }
 
 if (require.main === module) buildSceneRenderer(parseCliEnginePath()).then(() => process.exit(0)).catch(error => { console.error(error); process.exit(1); });
-module.exports = { buildSceneRenderer, windowsRendererSource };
+module.exports = { buildSceneRenderer, getRendererPlatform, rendererSource };

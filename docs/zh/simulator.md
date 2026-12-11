@@ -8,9 +8,9 @@ npm run build:simulator:runtime
 npm run build:simulator
 ```
 
-Windows x64 的原生构建还会在同一个 Release 目录生成 `PinKSceneHost.exe` 和 `pink-scene-application.js`，供 PinK 的场景渲染器使用。已有模拟器及运行时产物时，可用 `npm run build:scene-renderer:windows` 单独重建编辑宿主。宿主通过 PinK 随附的 ANGLE 在后台渲染，以 DXGI NT handle 共享完整的场景帧。
+macOS（Apple Silicon 和 Intel）及 Windows x64 的原生构建还会在 Release 目录生成场景宿主和 `pink-scene-application.js`。macOS 的 `PinKSceneHost` 使用 Metal 离屏绘制，通过 Mach 端口共享 IOSurface。Windows 的 `PinKSceneHost.exe` 通过 PinK 随附的 ANGLE 绘制，以 DXGI NT handle 共享场景帧。已有模拟器及运行时产物时，可用 `npm run build:scene-renderer` 单独重建当前平台的编辑宿主。
 
-宿主源码位于 `packages/native-scene-renderer/windows`。CLI 负责 JSB 启动、资源加载和帧传输。相机、Gizmo、节点编辑及事件转发由 `pink-scene-editor-extension` 的 `scene-bundle.js` 提供。启用原生场景编辑时，PinK 需加载支持 `nativeScene` 的扩展版本。
+宿主源码位于 `packages/native-scene-renderer`。CLI 负责 JSB 启动、资源加载和帧传输。相机、Gizmo、节点编辑及事件转发由 `pink-scene-editor-extension` 的 `scene-bundle.js` 提供。启用原生场景编辑时，PinK 需加载支持 `nativeScene` 的扩展版本。
 
 程序化调用使用 `import { Simulator } from 'cocos-cli/host/lib/index'`：保留 `build`、`buildNative`、`buildRuntime`、`isBuilt`、`getManifest`、`getExecutablePath`、`onLog`、`onDidChangeBuildState`。构建按引擎目录排队，同一步骤的并发请求合并，失败后可重试。`isBuilt` 只检查原生可执行程序；需要完整产物时调用 `build`。
 

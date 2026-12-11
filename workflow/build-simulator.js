@@ -114,8 +114,9 @@ async function buildNativeSimulator(enginePath) {
     }
 
     console.log(`Native simulator executable prepared at: ${executablePath}`);
-    if (process.platform === 'win32' && process.arch === 'x64') {
-        await require('./build-scene-renderer').buildSceneRenderer(engineDir);
+    const { buildSceneRenderer, getRendererPlatform } = require('./build-scene-renderer');
+    if (getRendererPlatform()) {
+        await buildSceneRenderer(engineDir);
     }
     await require('./simulator-artifact').writeArtifactManifest(releaseDir, engineDir, 'native');
 }

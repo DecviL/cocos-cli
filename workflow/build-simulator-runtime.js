@@ -183,7 +183,14 @@ async function buildSimulatorRuntime(enginePath, options = {}) {
     ]);
 
     const statsQuery = await StatsQuery.create(engineDir);
-    const initialFeatures = statsQuery.getFeatures().filter((feature) => !['gfx-webgpu', 'vendor-google'].includes(feature));
+    const excluded = new Set(['gfx-webgpu', 'vendor-google']);
+    // Some SDKs list optional worker features without shipping their native PAL.
+    // Importing those units in the editor's aggregate cc module prevents every scene from loading.
+    if (editor && !await fs.pathExists(path.join(engineDir, 'pal/worker/native'))) {
+        excluded.add('worker');
+        excluded.add('worker-pool');
+    }
+    const initialFeatures = statsQuery.getFeatures().filter(feature => !excluded.has(feature));
     const { selected: spineFeature, features } = selectSpineFeature(initialFeatures, options.spineFeature);
 
     console.log('-----------------------------------------------');
