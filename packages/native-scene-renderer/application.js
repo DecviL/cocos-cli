@@ -113,13 +113,15 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
         let foreground;
         let queue = Promise.resolve();
 
-        async function suspend() {
+        async function suspend(discard = false) {
             if (!active) return;
             const scene = director.getScene();
             if (!scene || director._scene !== scene) throw new Error('Unexpected Cocos director state');
-            active.animation = await Animation.queryState();
-            if (active.animation.active || Undo.hasActiveRecording() || Undo.isGroupActive() || Undo.isApplying()) {
-                throw new Error('Finish the active scene operation before switching scenes');
+            if (!discard) {
+                active.animation = await Animation.queryState();
+                if (active.animation.active || Undo.hasActiveRecording() || Undo.isGroupActive() || Undo.isApplying()) {
+                    throw new Error('Finish the active scene operation before switching scenes');
+                }
             }
             active.root = scene;
             active.uuid = Editor.getCurrentEditorUuid();
@@ -201,11 +203,19 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
             }
         }
 
-        async function display(document) {
-            await activate(document);
+        async function display(document, drawNow = false) {
+            if (active === document) {
+                Engine.resume();
+                await editor.dispatch({ method: 'camera-screen', params: document.cameraScreen });
+            } else {
+                await activate(document);
+            }
             foreground = document;
             send({ frameView: document.view });
-            Engine.forceRepaintInEditMode();
+            // A background view borrows the editor only for this draw. Finish its
+            // render pass before the next command can restore another SceneGlobals.
+            if (drawNow) Engine.tickInEditMode(0);
+            else Engine.forceRepaintInEditMode();
         }
 
         async function dispatch(method, params) {
@@ -228,25 +238,38 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
             if (!document) return;
             if (method === 'shared-show') {
                 document.cameraScreen = params.cameraScreen;
-                await display(document);
+                await display(document, params.drawNow);
+            } else if (method === 'shared-hide') {
+                send({ frameView: null });
+                foreground = undefined;
+                editor.pause();
             } else if (method === 'shared-close') {
                 if (document === active) {
-                    await suspend();
+                    await suspend(params.discard);
                     // Move the editor's persistent camera and gizmos out before destroying this root.
                     director.runSceneImmediate(new cc.Scene(''));
                 }
                 document.root.destroy();
                 Editor.editorMap.delete(document.uuid);
                 documents.delete(document.view);
-                if (foreground === document) foreground = undefined;
+                if (foreground === document) {
+                    foreground = undefined;
+                    editor.pause();
+                }
                 if (!documents.size) {
                     // The retained graphs own their assets until the last tab closes.
-                    editor.pause();
                     Engine.forceRepaintInEditMode();
                     cc.assetManager.releaseUnusedAssets();
                 }
             } else if (method === 'shared-dispatch') {
                 const request = params.request;
+                if (request.method === 'camera-screen') {
+                    document.cameraScreen = request.params;
+                    if (document !== active) return;
+                    await editor.dispatch(request);
+                    Engine.forceRepaintInEditMode();
+                    return;
+                }
                 if (document !== active) {
                     const { target, method: name } = request.params ?? {};
                     if (request.method === 'pointer' || request.method === 'key') return;
@@ -262,6 +285,7 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
                         return await editor.dispatch(request);
                     } finally {
                         if (foreground && active !== foreground) await display(foreground);
+                        if (!foreground) editor.pause();
                     }
                 }
                 return editor.dispatch(request);

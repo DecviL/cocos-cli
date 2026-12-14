@@ -77,6 +77,7 @@ private:
     int32_t editingFps = 0;
     std::optional<std::chrono::steady_clock::time_point> reclaimAfter;
     std::string pending;
+    std::string frameView;
 
     void background() {
         if (editingFps) return;
@@ -94,7 +95,7 @@ private:
             if (auto *agent = cc::gfx::DeviceAgent::getInstance()) agent->setMultithreaded(false);
             attached = root;
             root->on<cc::Root::AfterRender>([this](cc::Root *) {
-                if (visible) pink::publishFrame();
+                if (visible) pink::publishFrame(frameView);
             });
         }
         pink::readCommands(pending);
@@ -105,6 +106,13 @@ private:
                 uint64_t sequence{};
                 if (std::from_chars(line.data() + 8, line.data() + line.size(), sequence).ec == std::errc{})
                     pink::releaseFrame(sequence);
+            } else if (line.rfind("view ", 0) == 0 || line.rfind("retire ", 0) == 0) {
+                // Only the owning workbench can assign a texture destination.
+                const bool select = line[0] == 'v';
+                const auto view = line.substr(select ? 5 : 7);
+                if (view.size() != 36 || view.find_first_not_of("0123456789abcdefABCDEF-") != std::string::npos) continue;
+                if (select) frameView = view;
+                else pink::retireFrames(view);
             } else if (line.rfind("size ", 0) == 0) {
                 int w{}, h{};
                 if (std::istringstream(line.substr(5)) >> w >> h && w > 0 && h > 0 && w <= 8192 && h <= 8192) {

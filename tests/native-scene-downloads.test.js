@@ -7,7 +7,7 @@ const renderer = join(__dirname, '../packages/native-scene-renderer');
 const source = readFileSync(join(renderer, 'application.js'), 'utf8');
 const origin = 'http://localhost:9250';
 
-function editor({ fetch, files = new Set(), engine, runtime, editorExtends } = {}) {
+function editor({ fetch, files = new Set(), engine, runtime, editorExtends, shared = false } = {}) {
     const original = jest.fn((url, options, done) => done(null, url));
     const handlers = { '.json': original, bundle: original };
     const downloader = { handlers, bundleVers: {}, register: (type, handler) => { handlers[type] = handler; } };
@@ -32,17 +32,19 @@ function editor({ fetch, files = new Set(), engine, runtime, editorExtends } = {
     };
     const cce = {}, messages = [];
     if (runtime) Object.assign(window.WebEnv, { capabilityIds: [], runtimeResourceBase: origin });
-    runInNewContext(source, {
+    if (shared) Object.assign(window.WebEnv, { deferredSceneOpen: true, sharedSceneHost: true });
+    const context = {
         System, window, fetch, cce, URL, EditorExtends: editorExtends, __pinkSceneSend: line => messages.push(JSON.parse(line)),
         jsb: { fileUtils: { isFileExist: file => files.has(file) } },
-    });
+    };
+    runInNewContext(source, context);
     const app = new Application();
     app.init(cc);
     const started = app.start();
     const load = (type, url, options = {}) => new Promise((resolve, reject) => {
         handlers[type](url, options, (err, value) => err ? reject(err) : resolve(value));
     });
-    return { load, original, window, requireScript, started, cce, messages };
+    return { load, original, window, requireScript, started, cce, messages, context };
 }
 
 it('provides Creator project paths before pipeline scripts run and keeps JSB file loading', () => {
@@ -106,6 +108,56 @@ it('preserves the project pipeline selection for the native editor camera', asyn
     expect(cce.Camera).toBe(Service.Camera);
     director.emit('render');
     expect(camera.pipeline).toBe('');
+});
+
+it('draws a resized view before restoring the focused scene and pauses only when hidden', async () => {
+    const frames = [];
+    const director = {
+        getScene() { return this._scene; },
+        runSceneImmediate(scene) { this._scene = scene; },
+    };
+    const Editor = {
+        open(uuid) {
+            this.currentEditorUuid = uuid;
+            director.runSceneImmediate({ uuid, _activate() {} });
+        },
+        getCurrentEditorUuid() { return this.currentEditorUuid; },
+        emit() {}, invalidateEditorSession() {},
+    };
+    const Engine = {
+        resume: jest.fn(), forceRepaintInEditMode: jest.fn(),
+        tickInEditMode() { frames.push([director.getScene().uuid, messages.at(-1).frameView]); },
+    };
+    const Undo = {
+        _undoMgr: {}, _createSceneSnapshotAdapter() {}, isDirty: () => false,
+        hasActiveRecording: () => false, isGroupActive: () => false, isApplying: () => false,
+    };
+    const nativeScene = { open: uuid => Editor.open(uuid), dispatch: jest.fn(), dispose() {}, pause: jest.fn() };
+    const { started, context, messages } = editor({
+        shared: true,
+        engine: { director, physics: { selector: { switchTo() {} } }, Game: {}, game: { init() {}, once() {} } },
+        fetch: async () => ({ ok: true, json: async () => [] }),
+        editorExtends: { Node: { clear() {} }, Component: { clear() {} } },
+        runtime: { nativeScene, Service: {
+            Editor, Engine, Undo, Gizmo: {}, Animation: { queryState: () => ({ active: false }) },
+            Selection: { clear() {}, query: () => [] }, Camera: { getCurCameraInfo() {}, focus() {} },
+        } },
+    });
+    await started;
+    const send = (id, method, view, params) => context.__pinkSceneReceive(JSON.stringify({ id, method, params: { view, ...params } }));
+    send(1, 'shared-open', 'left', { scene: 'A' });
+    send(2, 'shared-open', 'right', { scene: 'B' });
+    send(3, 'shared-show', 'left', { drawNow: true });
+    send(4, 'shared-show', 'right');
+    send(5, 'shared-hide', 'right');
+    send(6, 'shared-show', 'right', { cameraScreen: { width: 640, height: 480 } });
+    await new Promise(resolve => setImmediate(resolve));
+    expect(messages.filter(message => message.id)).toEqual([1, 2, 3, 4, 5, 6].map(id => ({ id })));
+    expect(frames).toEqual([['A', 'left']]);
+    expect(director.getScene().uuid).toBe('B');
+    expect(nativeScene.pause).toHaveBeenCalledTimes(2); // Initial standby and explicit hide.
+    expect(Engine.resume).toHaveBeenCalledTimes(1);
+    expect(nativeScene.dispatch).toHaveBeenLastCalledWith({ method: 'camera-screen', params: { width: 640, height: 480 } });
 });
 
 it('reads the current library file in mount order and retains the server transport for other URLs', async () => {

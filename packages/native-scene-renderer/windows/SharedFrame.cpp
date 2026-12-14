@@ -7,24 +7,22 @@
 #include <dxgi1_3.h>
 #include <wrl/client.h>
 #include <io.h>
-#include <array>
 #include <stdexcept>
 
 using Microsoft::WRL::ComPtr;
 namespace pink {
 namespace {
-struct FrameSlot {
+struct FrameSlot : FrameLease {
     ComPtr<ID3D11Texture2D> target;
     ComPtr<IDXGIKeyedMutex> mutex;
     HANDLE shared = nullptr;
     GLuint texture = 0;
     GLuint framebuffer = 0;
     D3D11_TEXTURE2D_DESC desc{};
-    uint64_t sequence = 0;
-    bool retire = false;
+    void discard();
     ~FrameSlot() { if (shared) CloseHandle(shared); }
 };
-std::array<FrameSlot, 2> slots;
+FramePool<FrameSlot> slots;
 uint64_t nextSequence = 1;
 ComPtr<ID3D11Query> completion;
 bool adapterReported = false;
@@ -33,19 +31,18 @@ void check(HRESULT result, const char *operation) {
     if (FAILED(result)) throw std::runtime_error(std::string(operation) + " HRESULT=" + std::to_string(result));
 }
 
-void discard(FrameSlot &slot) {
-    if (slot.framebuffer) glDeleteFramebuffers(1, &slot.framebuffer);
-    if (slot.texture) glDeleteTextures(1, &slot.texture);
-    slot.framebuffer = slot.texture = 0;
-    if (slot.shared) { CloseHandle(slot.shared); slot.shared = nullptr; }
-    slot.target.Reset();
-    slot.mutex.Reset();
-    slot.desc = {};
-    slot.retire = false;
+void FrameSlot::discard() {
+    if (framebuffer) glDeleteFramebuffers(1, &framebuffer);
+    if (texture) glDeleteTextures(1, &texture);
+    framebuffer = texture = 0;
+    if (shared) { CloseHandle(shared); shared = nullptr; }
+    target.Reset();
+    mutex.Reset();
+    desc = {};
 }
 
 void allocate(FrameSlot &slot, ID3D11Device *device, EGLDisplay display, UINT width, UINT height) {
-    discard(slot);
+    slot.discard();
     slot.desc.Width = width;
     slot.desc.Height = height;
     slot.desc.MipLevels = slot.desc.ArraySize = slot.desc.SampleDesc.Count = 1;
@@ -88,9 +85,8 @@ void sendMessage(const std::string &message) {
     if (written < 0 || static_cast<size_t>(written) != line.size()) throw std::runtime_error("Scene renderer disconnected");
 }
 
-void publishFrame() {
-    FrameSlot *slot = nullptr;
-    for (auto &item : slots) if (!item.sequence) { slot = &item; break; }
+void publishFrame(const std::string &view) {
+    auto *slot = slots.acquire(view);
     if (!slot) return;
     EGLAttrib eglDevice{}, devicePointer{};
     auto display = eglGetCurrentDisplay();
@@ -151,25 +147,17 @@ void publishFrame() {
     }
     check(result, "Complete scene frame");
     slot->sequence = nextSequence++;
-    sendMessage("{\"type\":\"frame\",\"seq\":" + std::to_string(slot->sequence) +
+    sendMessage("{\"type\":\"frame\",\"view\":\"" + view + "\",\"seq\":" + std::to_string(slot->sequence) +
         ",\"width\":" + std::to_string(width) + ",\"height\":" + std::to_string(height) +
         ",\"pixelFormat\":\"rgba\",\"handle\":\"" + std::to_string(reinterpret_cast<uintptr_t>(slot->shared)) + "\"}");
 }
 
 void releaseFrame(uint64_t sequence) {
-    for (auto &slot : slots) {
-        if (slot.sequence == sequence) {
-            slot.sequence = 0;
-            if (slot.retire) discard(slot);
-        }
-    }
+    slots.release(sequence);
 }
 
-void retireFrames() {
-    for (auto &slot : slots) {
-        if (slot.sequence) slot.retire = true;
-        else discard(slot);
-    }
+void retireFrames(const std::string &view) {
+    slots.retire(view);
 }
 
 void trimGraphicsMemory() {

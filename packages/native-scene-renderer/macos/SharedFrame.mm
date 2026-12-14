@@ -10,18 +10,15 @@
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
 #include <unistd.h>
-#include <array>
 #include <cerrno>
 #include <stdexcept>
 
 namespace pink {
 namespace {
-struct FrameSlot {
+struct FrameSlot : FrameLease {
     IOSurfaceRef surface = nullptr;
     id<MTLTexture> texture = nil;
     mach_port_t port = MACH_PORT_NULL;
-    uint64_t sequence = 0;
-    bool retired = false;
 
     void discard() {
         [texture release];
@@ -30,11 +27,10 @@ struct FrameSlot {
         port = MACH_PORT_NULL;
         if (surface) CFRelease(surface);
         surface = nullptr;
-        retired = false;
     }
     ~FrameSlot() { discard(); }
 };
-std::array<FrameSlot, 2> slots;
+FramePool<FrameSlot> slots;
 uint64_t nextSequence = 1;
 
 void allocate(FrameSlot &slot, id<MTLTexture> source) {
@@ -91,7 +87,7 @@ void sendMessage(const std::string &message) {
     }
 }
 
-void publishFrame() {
+void publishFrame(const std::string &view) {
     auto *window = cc::Root::getInstance()->getMainWindow();
     if (!window) return;
     auto *swapchain = window->getSwapchain();
@@ -100,8 +96,8 @@ void publishFrame() {
     if (!metal) throw std::runtime_error("Native scene swapchain requires Metal");
     id<MTLTexture> source = metal->currentDrawable().texture;
     if (!source) return;
-    for (auto &slot : slots) {
-        if (slot.sequence) continue;
+    if (auto *available = slots.acquire(view)) {
+        auto &slot = *available;
         if (!slot.texture || slot.texture.width != source.width || slot.texture.height != source.height) allocate(slot, source);
         // The scene's submitted draw and our blit use the same queue, before the drawable is presented.
         auto *queue = static_cast<cc::gfx::CCMTLQueue *>(cc::gfx::CCMTLDevice::getInstance()->getQueue());
@@ -118,26 +114,17 @@ void publishFrame() {
         if (copy.status != MTLCommandBufferStatusCompleted) throw std::runtime_error("Metal scene frame copy failed");
         slot.sequence = nextSequence++;
         sendSurface(slot.port);
-        sendMessage("{\"type\":\"frame\",\"seq\":" + std::to_string(slot.sequence) + ",\"width\":" + std::to_string(source.width) +
+        sendMessage("{\"type\":\"frame\",\"view\":\"" + view + "\",\"seq\":" + std::to_string(slot.sequence) + ",\"width\":" + std::to_string(source.width) +
             ",\"height\":" + std::to_string(source.height) + ",\"pixelFormat\":\"bgra\",\"handle\":\"" + std::to_string(IOSurfaceGetID(slot.surface)) + "\"}");
-        return;
     }
 }
 
 void releaseFrame(uint64_t sequence) {
-    for (auto &slot : slots) {
-        if (slot.sequence != sequence) continue;
-        slot.sequence = 0;
-        if (slot.retired) slot.discard();
-        return;
-    }
+    slots.release(sequence);
 }
 
-void retireFrames() {
-    for (auto &slot : slots) {
-        if (slot.sequence) slot.retired = true;
-        else slot.discard();
-    }
+void retireFrames(const std::string &view) {
+    slots.retire(view);
 }
 
 void trimGraphicsMemory() {}
