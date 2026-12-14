@@ -7,7 +7,9 @@
 #include "cocos/platform/interfaces/modules/ISystemWindowManager.h"
 #include "cocos/platform/FileUtils.h"
 #include "cocos/renderer/gfx-agent/DeviceAgent.h"
+#include "cocos/renderer/gfx-base/GFXFramebuffer.h"
 #include "cocos/renderer/pipeline/GlobalDescriptorSetManager.h"
+#include "cocos/scene/Camera.h"
 #include "cocos/bindings/jswrapper/SeApi.h"
 #include "cocos/engine/EngineEvents.h"
 #include <charconv>
@@ -17,8 +19,37 @@
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace {
+// Only IDs admitted by the workbench may export textures. Store window IDs,
+// not pointers, because resizing or closing a view can release its target.
+std::unordered_map<std::string, std::optional<uint32_t>> targets;
+bool multiSceneFrames = false;
+
+bool setSceneTarget(se::State &state) {
+    const auto &args = state.args();
+    auto *root = cc::Root::getInstance();
+    if (!root || args.size() != 2 || !args[0].isString()) return false;
+    const auto entry = targets.find(args[0].toString());
+    if (entry == targets.end()) return true; // Retired during asynchronous open.
+    multiSceneFrames = true;
+    if (args[1].isNull()) {
+        entry->second.reset();
+        return true;
+    }
+    if (!args[1].isObject()) return false;
+    const auto *requested = args[1].toObject()->getPrivateData();
+    for (const auto &window : root->getWindows()) {
+        if (window.get() == requested && !window->getSwapchain()) {
+            entry->second = window->getRenderWindowId();
+            return true;
+        }
+    }
+    return false;
+}
+SE_BIND_FUNC(setSceneTarget)
+
 bool editorMessage(se::State &state) {
     const auto &args = state.args();
     if (args.size() != 1 || !args[0].isString()) return false;
@@ -57,6 +88,7 @@ public:
             auto *global = se::ScriptEngine::getInstance()->getGlobalObject();
             global->defineFunction("__pinkSceneSend", _SE(editorMessage));
             global->defineFunction("__pinkSceneFillRandom", _SE(fillRandom));
+            global->defineFunction("__pinkSetSceneTarget", _SE(setSceneTarget));
         }
         beforeTick.bind([this]() { tick(); });
         if (!prewarming) startScripts();
@@ -78,6 +110,27 @@ private:
     std::optional<std::chrono::steady_clock::time_point> reclaimAfter;
     std::string pending;
     std::string frameView;
+    uint64_t frameNumber = 0;
+
+    void publishViews(cc::Root *root) {
+        if (!visible) return;
+        ++frameNumber;
+        if (!multiSceneFrames) {
+            pink::publishFrame(frameView, 0, nullptr);
+            return;
+        }
+        const auto &cameras = root->getCameraList();
+        for (const auto &[view, id] : targets) {
+            if (!id) continue;
+            for (const auto *camera : cameras) {
+                auto *window = camera->getWindow();
+                if (!window || window->getRenderWindowId() != *id) continue;
+                auto *texture = window->getFramebuffer()->getColorTextures()[0];
+                pink::publishFrame(view, frameNumber, texture);
+                break; // The editor camera and gizmos compose one final texture.
+            }
+        }
+    }
 
     void background() {
         if (editingFps) return;
@@ -94,9 +147,7 @@ private:
         if (root && attached != root) {
             if (auto *agent = cc::gfx::DeviceAgent::getInstance()) agent->setMultithreaded(false);
             attached = root;
-            root->on<cc::Root::AfterRender>([this](cc::Root *) {
-                if (visible) pink::publishFrame(frameView);
-            });
+            root->on<cc::Root::AfterRender>([this](cc::Root *sender) { publishViews(sender); });
         }
         pink::readCommands(pending);
         for (size_t end; (end = pending.find('\n')) != std::string::npos;) {
@@ -111,8 +162,13 @@ private:
                 const bool select = line[0] == 'v';
                 const auto view = line.substr(select ? 5 : 7);
                 if (view.size() != 36 || view.find_first_not_of("0123456789abcdefABCDEF-") != std::string::npos) continue;
-                if (select) frameView = view;
-                else pink::retireFrames(view);
+                if (select) {
+                    frameView = view;
+                    targets.try_emplace(view);
+                } else {
+                    targets.erase(view);
+                    pink::retireFrames(view);
+                }
             } else if (line.rfind("size ", 0) == 0) {
                 int w{}, h{};
                 if (std::istringstream(line.substr(5)) >> w >> h && w > 0 && h > 0 && w <= 8192 && h <= 8192) {

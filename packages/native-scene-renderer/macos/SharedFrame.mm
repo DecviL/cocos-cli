@@ -6,6 +6,7 @@
 #import "cocos/renderer/gfx-metal/MTLGPUObjects.h"
 #import "cocos/renderer/gfx-metal/MTLQueue.h"
 #import "cocos/renderer/gfx-metal/MTLSwapchain.h"
+#import "cocos/renderer/gfx-metal/MTLTexture.h"
 #import <IOSurface/IOSurface.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
@@ -87,14 +88,24 @@ void sendMessage(const std::string &message) {
     }
 }
 
-void publishFrame(const std::string &view) {
+static id<MTLTexture> sourceTexture(cc::gfx::Texture *target) {
+    if (target) {
+        while (auto *agent = dynamic_cast<cc::Agent<cc::gfx::Texture> *>(target)) target = agent->getActor();
+        auto *metal = dynamic_cast<cc::gfx::CCMTLTexture *>(target);
+        if (!metal) throw std::runtime_error("Native scene target requires Metal");
+        return metal->getMTLTexture();
+    }
     auto *window = cc::Root::getInstance()->getMainWindow();
-    if (!window) return;
+    if (!window) return nil;
     auto *swapchain = window->getSwapchain();
     while (auto *agent = dynamic_cast<cc::Agent<cc::gfx::Swapchain> *>(swapchain)) swapchain = agent->getActor();
     auto *metal = dynamic_cast<cc::gfx::CCMTLSwapchain *>(swapchain);
     if (!metal) throw std::runtime_error("Native scene swapchain requires Metal");
-    id<MTLTexture> source = metal->currentDrawable().texture;
+    return metal->currentDrawable().texture;
+}
+
+void publishFrame(const std::string &view, uint64_t frame, cc::gfx::Texture *target) {
+    id<MTLTexture> source = sourceTexture(target);
     if (!source) return;
     if (auto *available = slots.acquire(view)) {
         auto &slot = *available;
@@ -115,6 +126,7 @@ void publishFrame(const std::string &view) {
         slot.sequence = nextSequence++;
         sendSurface(slot.port);
         sendMessage("{\"type\":\"frame\",\"view\":\"" + view + "\",\"seq\":" + std::to_string(slot.sequence) + ",\"width\":" + std::to_string(source.width) +
+            ",\"frame\":" + std::to_string(frame) +
             ",\"height\":" + std::to_string(source.height) + ",\"pixelFormat\":\"bgra\",\"handle\":\"" + std::to_string(IOSurfaceGetID(slot.surface)) + "\"}");
     }
 }

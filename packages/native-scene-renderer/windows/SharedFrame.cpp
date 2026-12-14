@@ -1,5 +1,6 @@
 #include "../SceneHost.h"
 #include "cocos/renderer/gfx-base/GFXDevice.h"
+#include "cocos/renderer/gfx-base/GFXTexture.h"
 #include "cocos/renderer/gfx-gles-common/eglw.h"
 #include "cocos/renderer/gfx-gles-common/gles2w.h"
 #include "cocos/renderer/gfx-gles-common/gles3w.h"
@@ -18,6 +19,7 @@ struct FrameSlot : FrameLease {
     HANDLE shared = nullptr;
     GLuint texture = 0;
     GLuint framebuffer = 0;
+    GLuint readTarget = 0;
     D3D11_TEXTURE2D_DESC desc{};
     void discard();
     ~FrameSlot() { if (shared) CloseHandle(shared); }
@@ -33,8 +35,9 @@ void check(HRESULT result, const char *operation) {
 
 void FrameSlot::discard() {
     if (framebuffer) glDeleteFramebuffers(1, &framebuffer);
+    if (readTarget) glDeleteFramebuffers(1, &readTarget);
     if (texture) glDeleteTextures(1, &texture);
-    framebuffer = texture = 0;
+    readTarget = framebuffer = texture = 0;
     if (shared) { CloseHandle(shared); shared = nullptr; }
     target.Reset();
     mutex.Reset();
@@ -85,7 +88,7 @@ void sendMessage(const std::string &message) {
     if (written < 0 || static_cast<size_t>(written) != line.size()) throw std::runtime_error("Scene renderer disconnected");
 }
 
-void publishFrame(const std::string &view) {
+void publishFrame(const std::string &view, uint64_t frame, cc::gfx::Texture *source) {
     auto *slot = slots.acquire(view);
     if (!slot) return;
     EGLAttrib eglDevice{}, devicePointer{};
@@ -108,10 +111,16 @@ void publishFrame(const std::string &view) {
     }
     ComPtr<ID3D11DeviceContext> context;
     device->GetImmediateContext(&context);
-    const auto surface = eglGetCurrentSurface(EGL_DRAW);
     EGLint width{}, height{};
-    if (!eglQuerySurface(display, surface, EGL_WIDTH, &width) || !eglQuerySurface(display, surface, EGL_HEIGHT, &height)
-        || width <= 0 || height <= 0) return;
+    if (source) {
+        width = static_cast<EGLint>(source->getWidth());
+        height = static_cast<EGLint>(source->getHeight());
+        if (!source->getGLTextureHandle()) return;
+    } else {
+        const auto surface = eglGetCurrentSurface(EGL_DRAW);
+        if (!eglQuerySurface(display, surface, EGL_WIDTH, &width) || !eglQuerySurface(display, surface, EGL_HEIGHT, &height)) return;
+    }
+    if (width <= 0 || height <= 0) return;
     if (!slot->target || slot->desc.Width != static_cast<UINT>(width) || slot->desc.Height != static_cast<UINT>(height))
         allocate(*slot, device, display, width, height);
     if (!completion) {
@@ -121,17 +130,19 @@ void publishFrame(const std::string &view) {
     HRESULT lock = slot->mutex->AcquireSync(0, 0);
     if (lock == WAIT_TIMEOUT) return;
     if (lock != S_OK) throw std::runtime_error("Shared scene texture mutex unavailable");
-    // A 2D pass can leave D3D's output merger unbound. The composed window
-    // framebuffer remains valid until present, regardless of the last camera.
+    // Read the composed target explicitly. The last camera can belong to
+    // another scene and its framebuffer may already have been unbound.
     GLint readFramebuffer{}, drawFramebuffer{};
     glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFramebuffer);
     glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFramebuffer);
     const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
     if (scissor) glDisable(GL_SCISSOR_TEST);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+    if (source && !slot->readTarget) glGenFramebuffers(1, &slot->readTarget);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, source ? slot->readTarget : 0);
+    if (source) glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, source->getGLTextureHandle(), 0);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, slot->framebuffer);
-    // Resolve the multisampled scene into Electron's single-sample texture at the same size.
     glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    if (source) glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, readFramebuffer);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFramebuffer);
     if (scissor) glEnable(GL_SCISSOR_TEST);
@@ -148,6 +159,7 @@ void publishFrame(const std::string &view) {
     check(result, "Complete scene frame");
     slot->sequence = nextSequence++;
     sendMessage("{\"type\":\"frame\",\"view\":\"" + view + "\",\"seq\":" + std::to_string(slot->sequence) +
+        ",\"frame\":" + std::to_string(frame) +
         ",\"width\":" + std::to_string(width) + ",\"height\":" + std::to_string(height) +
         ",\"pixelFormat\":\"rgba\",\"handle\":\"" + std::to_string(reinterpret_cast<uintptr_t>(slot->shared)) + "\"}");
 }

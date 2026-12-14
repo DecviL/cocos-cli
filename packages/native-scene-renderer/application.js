@@ -103,12 +103,176 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
         });
     }
 
+    // The editor controller handles input for the focused view. Each scene
+    // keeps its own renderer camera, pose and offscreen window between ticks.
+    function createSceneViews(cc, { Camera, Engine, Gizmo }, documents) {
+        const director = cc.director;
+        const root = director.root;
+        const bindTarget = globalThis.__pinkSetSceneTarget;
+        let focused;
+        let animationFrame;
+        const originalActivate = cc.Scene.prototype._activate;
+        cc.Scene.prototype._activate = function (enabled) {
+            if (enabled !== false && this === director.getScene()) {
+                root.selectRenderScene(this.renderScene);
+                Gizmo.backgroundNode.active = true;
+                Gizmo.foregroundNode.active = true;
+                if (this.activeInHierarchy) {
+                    // The graph was still visible. Restore only the editor index.
+                    this._registerIfAttached(true);
+                    return;
+                }
+            }
+            originalActivate.call(this, enabled);
+        };
+
+        function updateTick() {
+            const multiple = [...documents.values()].filter(doc => doc.visible).length > 1;
+            if (multiple && animationFrame === undefined) {
+                const requestDraw = () => {
+                    Engine.repaintInEditMode();
+                    animationFrame = requestAnimationFrame(requestDraw);
+                };
+                animationFrame = requestAnimationFrame(requestDraw);
+            } else if (!multiple && animationFrame !== undefined) {
+                cancelAnimationFrame(animationFrame);
+                animationFrame = undefined;
+            }
+        }
+
+        function resize(doc) {
+            const size = doc.viewport || root.mainWindow;
+            if (!doc.texture) {
+                doc.texture = new cc.RenderTexture();
+                const info = { name: doc.view, width: size.width, height: size.height };
+                if (cc.sys.os === cc.sys.OS.OSX) {
+                    info.passInfo = new cc.gfx.RenderPassInfo(
+                        [new cc.gfx.ColorAttachment(cc.gfx.Format.BGRA8)],
+                        new cc.gfx.DepthStencilAttachment(cc.gfx.Format.DEPTH_STENCIL));
+                }
+                doc.texture.reset(info);
+            } else if (doc.texture.width !== size.width || doc.texture.height !== size.height) {
+                doc.texture.resize(size.width, size.height);
+            }
+            if (focused === doc) Camera.camera.camera.resize(size.width, size.height);
+        }
+
+        function syncCamera() {
+            if (!focused) return;
+            const source = Camera.camera.camera;
+            const { camera, pose } = focused;
+            if (!pose.worldPosition.equals(source.node.worldPosition)) pose.setWorldPosition(source.node.worldPosition);
+            if (!pose.worldRotation.equals(source.node.worldRotation)) pose.setWorldRotation(source.node.worldRotation);
+            camera.projectionType = source.projectionType;
+            camera.fovAxis = source.fovAxis;
+            camera.fov = source.fov;
+            camera.orthoHeight = source.orthoHeight;
+            camera.nearClip = source.nearClip;
+            camera.farClip = source.farClip;
+            camera.clearColor = source.clearColor;
+            camera.clearDepth = source.clearDepth;
+            camera.clearStencil = source.clearStencil;
+            camera.clearFlag = source.clearFlag;
+            camera.visibility = source.visibility;
+            camera.aperture = source.aperture;
+            camera.shutter = source.shutter;
+            camera.iso = source.iso;
+            camera.screenScale = source.screenScale;
+            camera.usePostProcess = source.usePostProcess;
+            camera.postProcess = source.postProcess;
+            camera.pipeline = source.pipeline;
+            source.update();
+        }
+        director.on(cc.Director.EVENT_BEFORE_DRAW, syncCamera);
+
+        function overlays(window) {
+            for (const camera of [Camera.camera._uiEditorGizmoCamera, Gizmo.sceneGizmoCamera?.camera]) {
+                if (camera) camera.changeTargetWindow(window);
+            }
+        }
+
+        function focus(doc) {
+            const source = Camera.camera.camera;
+            const scene = director.getScene().renderScene;
+            resize(doc);
+            if (!doc.camera) {
+                // Custom pipelines follow camera.node.scene for light culling.
+                // Exclude the editor-only pose from the hierarchy and saved asset.
+                doc.pose = new cc.Node('Editor Camera');
+                const { DontSave, HideInHierarchy } = cc.cclegacy.Object.Flags;
+                doc.pose.objFlags |= DontSave | HideInHierarchy;
+                doc.pose.layer = cc.Layers.Enum.EDITOR;
+                doc.pose.parent = director.getScene();
+                doc.camera = root.createCamera();
+                doc.camera.initialize({
+                    name: source.name, node: doc.pose, window: doc.texture.window,
+                    projection: source.projectionType, priority: source.priority, usage: source.cameraUsage,
+                });
+                doc.camera.initGeometryRenderer();
+            } else if (doc.camera.window !== doc.texture.window) {
+                doc.camera.changeTargetWindow(doc.texture.window);
+            }
+            if (doc.camera.scene !== scene) {
+                doc.camera.scene?.removeCamera(doc.camera);
+                scene.addCamera(doc.camera);
+            }
+            // Keep the controller's picking matrices current without drawing
+            // it again to the swapchain. Only its editor overlays follow focus.
+            source.detachCamera();
+            source.resize(doc.texture.width, doc.texture.height);
+            overlays(doc.texture.window);
+            const geometry = Engine.getGeometryRenderer();
+            if (geometry && doc.camera.geometryRenderer) geometry.renderer = doc.camera.geometryRenderer;
+            focused = doc;
+            doc.visible = true;
+            doc.camera.enabled = true;
+            syncCamera();
+            bindTarget(doc.view, doc.texture.window);
+            updateTick();
+        }
+
+        function blur(doc) {
+            if (doc !== focused) return;
+            syncCamera();
+            overlays(root.mainWindow);
+            const geometry = Engine.getGeometryRenderer();
+            if (geometry) geometry.renderer = Camera.camera.camera.geometryRenderer;
+            focused = undefined;
+        }
+
+        function hide(doc) {
+            blur(doc);
+            doc.visible = false;
+            if (doc.camera && doc.texture) {
+                doc.camera.enabled = false;
+                doc.camera.changeTargetWindow(root.mainWindow);
+                doc.camera.detachCamera();
+            }
+            bindTarget(doc.view, null);
+            doc.texture?.destroy();
+            doc.texture = undefined;
+            updateTick();
+        }
+
+        function close(doc) {
+            hide(doc);
+            if (doc.camera) {
+                doc.camera.scene?.removeCamera(doc.camera);
+                doc.camera.destroy();
+                doc.pose.destroy();
+            }
+        }
+        return { focus, blur, hide, close, resize, updateTick };
+    }
+
     // Shared hosting retains native Scene objects inside one editor runtime.
     function connectSharedEditor(runtime, env, cc, route) {
         const { Editor, Undo, Selection, Camera, Animation, Engine, Gizmo } = runtime.Service;
         const editor = runtime.nativeScene;
         const director = cc.director;
         const documents = new Map();
+        const views = env.multiSceneFrames && globalThis.__pinkSetSceneTarget && director.root?.selectRenderScene
+            ? createSceneViews(cc, runtime.Service, documents) : undefined;
         let active;
         let foreground;
         let queue = Promise.resolve();
@@ -135,12 +299,21 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
                 active.view3D = Camera.getCurCameraInfo();
             }
             active.tool = Gizmo.transformToolName;
-            send({ frameView: null });
+            if (views) views.blur(active);
+            else send({ frameView: null });
             route.view = undefined;
             editor.dispose();
             Selection.clear();
             Editor.emit('editor:close');
-            scene._activate(false);
+            if (views && active.visible && !discard) {
+                // Persistent tools must detach their cameras and lights before
+                // moving between two graphs that are both active in hierarchy.
+                Gizmo.foregroundNode.active = false;
+                Gizmo.backgroundNode.active = false;
+                scene._registerIfAttached(false);
+            } else {
+                scene._activate(false);
+            }
             // Leave the instance in Editor.editorMap and bypass the director's normal destruction path.
             director._scene = null;
             Editor.currentEditorUuid = null;
@@ -211,6 +384,11 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
                 await activate(document);
             }
             foreground = document;
+            if (views) {
+                views.focus(document);
+                Engine.forceRepaintInEditMode();
+                return;
+            }
             send({ frameView: document.view });
             // A background view borrows the editor only for this draw. Finish its
             // render pass before the next command can restore another SceneGlobals.
@@ -220,7 +398,7 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
 
         async function dispatch(method, params) {
             if (method === 'shared-open') {
-                const document = { view: params.view, scene: params.scene, cameraScreen: params.cameraScreen };
+                const document = { view: params.view, scene: params.scene, cameraScreen: params.cameraScreen, viewport: params.viewport };
                 if ([...documents.values()].some(other => other.scene === document.scene)) {
                     throw new Error('The shared scene host can only open one tab per scene');
                 }
@@ -228,7 +406,9 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
                 try {
                     await display(document);
                     documents.set(document.view, document);
+                    views?.updateTick();
                 } catch (error) {
+                    views?.close(document);
                     if (previous && active !== previous) await display(previous);
                     throw error;
                 }
@@ -238,23 +418,50 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
             if (!document) return;
             if (method === 'shared-show') {
                 document.cameraScreen = params.cameraScreen;
+                document.viewport = params.viewport;
                 await display(document, params.drawNow);
+            } else if (method === 'shared-size' && views) {
+                document.viewport = params.viewport;
+                document.cameraScreen = params.cameraScreen;
+                if (document.visible) {
+                    views.resize(document);
+                    if (document === active) await editor.dispatch({ method: 'camera-screen', params: document.cameraScreen });
+                    Engine.repaintInEditMode();
+                }
+            } else if (method === 'shared-repaint' && views) {
+                if (document.visible) Engine.repaintInEditMode();
             } else if (method === 'shared-hide') {
-                send({ frameView: null });
+                if (views) {
+                    views.hide(document);
+                    if (document !== foreground) return;
+                } else {
+                    send({ frameView: null });
+                }
                 foreground = undefined;
-                editor.pause();
+                if (!views || ![...documents.values()].some(doc => doc.visible)) editor.pause();
             } else if (method === 'shared-close') {
                 if (document === active) {
                     await suspend(params.discard);
-                    // Move the editor's persistent camera and gizmos out before destroying this root.
-                    director.runSceneImmediate(new cc.Scene(''));
+                    if (views) {
+                        // A temporary running Scene would destroy the tools on
+                        // the next switch to an already active graph. Keep them
+                        // detached until the director reparents them instead.
+                        for (const node of Object.values(director._persistRootNodes)) {
+                            if (node.parent !== document.root) continue;
+                            node.parent = null;
+                            if (!director.isPersistRootNode(node)) director.addPersistRootNode(node);
+                        }
+                    } else {
+                        director.runSceneImmediate(new cc.Scene(''));
+                    }
                 }
+                views?.close(document);
                 document.root.destroy();
                 Editor.editorMap.delete(document.uuid);
                 documents.delete(document.view);
                 if (foreground === document) {
                     foreground = undefined;
-                    editor.pause();
+                    if (!views || ![...documents.values()].some(doc => doc.visible)) editor.pause();
                 }
                 if (!documents.size) {
                     // The retained graphs own their assets until the last tab closes.
@@ -305,7 +512,7 @@ System.register(['./cocos-js/scene-editor-cc.js'], function (exports) {
             });
         };
         editor.pause();
-        send({ prepared: true, sharedScenes: true });
+        send({ prepared: true, sharedScenes: true, multiSceneFrames: !!views });
     }
 
     async function connectEditor(runtime, env, cc, route) {

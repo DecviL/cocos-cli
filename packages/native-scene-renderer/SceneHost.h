@@ -6,6 +6,10 @@
 #include <string>
 #include <unordered_set>
 
+namespace cc::gfx {
+class Texture;
+}
+
 namespace pink {
 void createSceneWindow(int width, int height);
 void resizeSceneWindow(int width, int height);
@@ -82,7 +86,7 @@ struct FrameLease {
     bool retired = false;
 };
 
-void publishFrame(const std::string &view);
+void publishFrame(const std::string &view, uint64_t frame, cc::gfx::Texture *source);
 void releaseFrame(uint64_t sequence);
 void retireFrames(const std::string &view = {});
 void trimGraphicsMemory();
